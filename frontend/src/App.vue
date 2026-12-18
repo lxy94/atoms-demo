@@ -1,4 +1,6 @@
 <script setup>
+import { defineAsyncComponent } from 'vue'
+const ProjectExplorer = defineAsyncComponent(() => import('./ProjectExplorer.vue'))
 import { downloadProject } from './lib/archive.js'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, CircleCheck, Clock, CopyDocument, Document, Download, Files, MagicStick, Monitor, Refresh, Setting, VideoPlay } from '@element-plus/icons-vue'
@@ -482,10 +484,11 @@ onUnmounted(() => {
           <button :title="fullName(messages[0] || current)" @click="editName(messages[0] || current)">{{ shortName(messages[0] || current) }} ✎</button>
         </div><div v-else><div class="eyebrow">YOUR CREATIVE SPACE</div><h1>把想法变成应用</h1><p>描述你想做什么，AI 会为你搭建一个可交互的网页。</p></div><el-button v-if="!optimizing" text :disabled="busy" @click="newSession">新会话</el-button><el-button text class="more-button" @click="collapsed = true">收起</el-button></div>
         <div class="chat-content" :class="{ chatting: messages.length }">
-          <div v-if="messages.length" ref="chatLog" class="chat-log" role="log" aria-label="历史对话">
+          <div ref="chatLog" class="thread-scroll">
+          <div v-if="messages.length" class="chat-log" role="log" aria-label="历史对话">
             <article v-for="(turn, index) in messages" :key="turn.id">
               <p class="user-message">{{ turn.prompt }}</p>
-              <p class="ai-message"><b>AI</b> {{ turn.reply }}</p>
+              <div class="agent-line"><span>✦</span> Builder · 工程师</div><p class="ai-message"> {{ turn.reply }}</p>
               <div class="app-card" :class="{ chosen: (current.remoteId || activeId) === turn.id }">
                 <button :disabled="busy" @click="selectVersion(turn)">
                   <strong>{{ turn.title }}</strong><small v-if="turn.verification">自测通过 · {{ turn.verification.count }} 步</small> · V{{ index + 1 }}
@@ -502,12 +505,6 @@ onUnmounted(() => {
             <span>基于「{{ current.title }}」{{ sourceLabel }} 生成新版本</span>
             <el-button text type="primary" :disabled="busy" @click="historyTab = 'versions'; showPanel(true)">切换版本</el-button>
           </div>
-          <div class="model-choice"><select v-model="model" aria-label="会话模型" :disabled="busy"><option value="deepseek">DeepSeek</option></select><small>目前仅接入 DeepSeek</small></div>
-          <div v-for="(item,i) in queued" :key="i" class="pending-item"><span>{{ i+1 }}. {{ item }}</span><button :disabled="busy" @click="queued.splice(i,1)">移除</button></div>
-          <div class="prompt-label"><span>{{ (current.sample && !optimizing) || current.blank ? '描述你的应用' : '希望如何优化？' }}</span><span class="char-count">{{ combined.length }} / 3000</span></div>
-          <el-input ref="promptInput" :disabled="busy" v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="messages.length ? 2 : 5" maxlength="3000" resize="none" :placeholder="(current.sample && !optimizing) || current.blank ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
-          <div class="prompt-tools"><el-button text :disabled="busy || !prompt.trim() || combined.length > 3000" @click="appendRequirement">＋ 追加要求</el-button><el-button v-if="busy" class="send-button stop-button" :disabled="pausing || saving" @click="pause">{{ saving ? '校验与保存中' : pausing ? '暂停中…' : '暂停' }}</el-button><el-button v-else type="primary" class="send-button" :disabled="!combined || combined.length > 3000 || !quota.remaining" @click="generate()"><el-icon><MagicStick /></el-icon> {{ queued.length ? '合并生成 · 1 次' : optimizing ? '生成新版本' : '开始生成' }}</el-button></div>
-          <small class="batch-note">{{ combined.length > 3000 ? '合计超过 3000 字，请精简后再生成' : '可连续追加，点击生成才调用一次模型。' }}</small>
           <p v-if="pauseNotice" role="status" class="batch-note">{{ pauseNotice }}</p>
           <div v-if="busy" class="generating-status"><span class="loading-orb"></span><span>{{ stage || '正在构建你的应用…' }}</span></div>
           <section v-if="failed && !busy" class="failed-turn" role="alert" ref="failurePanel">
@@ -519,23 +516,33 @@ onUnmounted(() => {
             </div>
           </section>
           <el-alert v-if="error" :title="error" type="warning" :closable="true" show-icon class="error-alert" @close="error = ''" />
-          <div v-if="current.sample && !optimizing" class="suggestion-title">灵感起点 <span>点击体验示例，免费且无需 API</span></div>
+          <div v-if="current.sample && !optimizing" class="suggestion-title">灵感起点 <span>点击填入需求</span></div>
           <button v-if="current.sample && !optimizing" class="suggestion-card" @click="prompt = '帮我设计一个清爽好用的个人任务管理应用，可以添加任务、完成任务并按状态查看。'">
             <span class="suggestion-icon"><el-icon><CircleCheck /></el-icon></span><span class="suggestion-copy"><strong>个人任务管理器</strong><small>添加任务 · 状态追踪 · 简洁清爽</small></span><el-icon class="suggestion-arrow"><ArrowUp /></el-icon>
           </button>
           <div v-if="!messages.length && !optimizing" class="privacy-note"><el-icon><Setting /></el-icon> 成功生成的会话与源码存入数据库，通过此浏览器访问 · 全局 20 次，每 IP 每小时 3 次 · 单次最多 6,000 tokens</div>
+          </div>
+          <div class="composer">
+          <div class="model-choice"><select v-model="model" aria-label="会话模型" :disabled="busy"><option value="deepseek">DeepSeek</option></select><small>目前仅接入 DeepSeek</small></div>
+          <div v-for="(item,i) in queued" :key="i" class="pending-item"><span>{{ i+1 }}. {{ item }}</span><button :disabled="busy" @click="queued.splice(i,1)">移除</button></div>
+          <div class="prompt-label"><span>{{ (current.sample && !optimizing) || current.blank ? '描述你的应用' : '希望如何优化？' }}</span><span class="char-count">{{ combined.length }} / 3000</span></div>
+          <el-input ref="promptInput" :disabled="busy" v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="2" maxlength="3000" resize="none" :placeholder="(current.sample && !optimizing) || current.blank ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
+          <div class="prompt-tools"><el-button text :disabled="busy || !prompt.trim() || combined.length > 3000" @click="appendRequirement">＋ 追加要求</el-button><el-button v-if="busy" class="send-button stop-button" :disabled="pausing || saving" @click="pause">{{ saving ? '校验与保存中' : pausing ? '暂停中…' : '暂停' }}</el-button><el-button v-else type="primary" class="send-button" :disabled="!combined || combined.length > 3000 || !quota.remaining" @click="generate()"><el-icon><MagicStick /></el-icon> {{ queued.length ? '合并生成 · 1 次' : optimizing ? '生成新版本' : '开始生成' }}</el-button></div>
+          <small class="batch-note">{{ combined.length > 3000 ? '合计超过 3000 字，请精简后再生成' : '可连续追加，点击生成才调用一次模型。' }}</small>
+          </div>
         </div>
       </section>
 
       <section ref="previewPanel" class="preview-column" data-testid="preview-panel">
-        <div class="preview-toolbar"><div class="preview-tabs"><button :class="{ selected: activeTab === 'preview' }" @click="activeTab = 'preview'"><el-icon><VideoPlay /></el-icon> 预览</button><button :class="{ selected: activeTab === 'code' }" @click="activeTab = 'code'"><el-icon><Document /></el-icon> 代码</button></div><div class="preview-actions"><el-button v-if="collapsed && !expanded" text @click="collapsed = false">展开</el-button><el-button text @click="expanded = !expanded">{{ expanded ? '退出全屏' : '全屏' }}</el-button><span v-if="!current.blank" class="live-label"><i></i> LIVE PREVIEW</span><el-button text class="toolbar-button" :disabled="current.blank" @click="frameKey++"><el-icon><Refresh /></el-icon></el-button><el-button text class="toolbar-button" :disabled="current.blank" title="下载当前版本前后端 ZIP" @click="downloadProject(current)"><el-icon><Download /></el-icon></el-button></div></div>
-        <div class="canvas-wrap" v-if="!current.blank">
+        <div class="preview-toolbar"><div class="preview-tabs"><button :class="{ selected: activeTab === 'preview' }" @click="activeTab = 'preview'"><el-icon><VideoPlay /></el-icon> 预览</button><button :class="{ selected: activeTab === 'code' }" @click="activeTab = 'code'"><el-icon><Document /></el-icon> 代码</button></div><div class="preview-actions"><el-button v-if="collapsed && !expanded" text @click="collapsed = false">展开</el-button><el-button text @click="expanded = !expanded">{{ expanded ? '退出全屏' : '全屏' }}</el-button><span v-if="!current.blank && activeTab === 'preview'" class="live-label"><i></i> LIVE PREVIEW</span><el-button text class="toolbar-button" :disabled="current.blank" @click="frameKey++"><el-icon><Refresh /></el-icon></el-button><el-button text class="toolbar-button" :disabled="current.blank" title="下载当前版本前后端 ZIP" @click="downloadProject(current)"><el-icon><Download /></el-icon></el-button></div></div>
+        <ProjectExplorer v-if="activeTab === 'code' && !current.blank" :version="current" />
+        <div class="canvas-wrap" v-else-if="!current.blank">
           <div class="browser-bar"><div class="traffic-lights"><i></i><i></i><i></i></div><div class="address-bar"><el-icon><Monitor /></el-icon><span>preview.atoms.dev</span></div><div class="browser-spacer"></div></div>
           <div v-if="activeTab === 'preview'" v-fit-preview class="iframe-wrap"><iframe tabindex="0" @load="focusPreview" :style="{ zoom: previewScale, width: (100 / previewScale) + '%', height: (100 / previewScale) + '%' }" :key="frameKey" class="app-frame" :srcdoc="previewHtml" sandbox="allow-scripts" title="生成应用预览" /></div>
-          <pre v-else class="code-view">{{ currentHtml }}</pre>
+
         </div>
-        <div v-else class="empty-canvas" aria-label="空白预览"></div><div v-if="!current.blank" class="preview-footer"><div class="preview-title"><span class="app-icon"><el-icon><Monitor /></el-icon></span><div><strong>{{ current?.title || '轻量任务板' }}</strong><small>{{ current?.sample ? '示例应用 · 可交互' : 'AI 生成 · 版本快照' }}</small></div></div><div class="preview-footer-actions"><span class="viewport-label"><el-icon><Monitor /></el-icon> Desktop</span><el-button text class="toolbar-button" @click="copyPrompt(current?.prompt || '')"><el-icon><CopyDocument /></el-icon></el-button></div></div>
-        <section v-if="!current.blank" class="criteria-section"><div class="criteria-head" @click="criteriaOpen = !criteriaOpen"><div><strong>验收清单</strong><span class="criteria-count">{{ completed }}/{{ criteria.length }} 完成</span></div><el-button text class="collapse-button" aria-label="切换验收清单" :aria-expanded="criteriaOpen"><el-icon><component :is="criteriaOpen ? ArrowUp : ArrowDown" /></el-icon></el-button></div><div v-if="criteriaOpen" class="criteria-list"><label v-for="(item, i) in criteria" :key="i" class="criteria-item"><el-checkbox v-model="item.checked" /><span :class="{ checked: item.checked }">{{ item.text }}</span></label></div></section>
+        <div v-else class="empty-canvas" aria-label="空白预览"></div><div v-if="!current.blank && activeTab === 'preview'" class="preview-footer"><div class="preview-title"><span class="app-icon"><el-icon><Monitor /></el-icon></span><div><strong>{{ current?.title || '轻量任务板' }}</strong><small>{{ current?.sample ? '示例应用 · 可交互' : 'AI 生成 · 版本快照' }}</small></div></div><div class="preview-footer-actions"><span class="viewport-label"><el-icon><Monitor /></el-icon> Desktop</span><el-button text class="toolbar-button" @click="copyPrompt(current?.prompt || '')"><el-icon><CopyDocument /></el-icon></el-button></div></div>
+        <section v-if="!current.blank && activeTab === 'preview'" class="criteria-section"><div class="criteria-head" @click="criteriaOpen = !criteriaOpen"><div><strong>验收清单</strong><span class="criteria-count">{{ completed }}/{{ criteria.length }} 完成</span></div><el-button text class="collapse-button" aria-label="切换验收清单" :aria-expanded="criteriaOpen"><el-icon><component :is="criteriaOpen ? ArrowUp : ArrowDown" /></el-icon></el-button></div><div v-if="criteriaOpen" class="criteria-list"><label v-for="(item, i) in criteria" :key="i" class="criteria-item"><el-checkbox v-model="item.checked" /><span :class="{ checked: item.checked }">{{ item.text }}</span></label></div></section>
         
       </section>
     </section>

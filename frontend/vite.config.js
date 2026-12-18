@@ -16,7 +16,7 @@ export default defineConfig({
       if (id === '\0virtual:preview') return readFileSync(new URL('../backend/src/preview.js', import.meta.url), 'utf8')
     }
   }],
-  optimizeDeps: { noDiscovery: true, include: ['dayjs'] },
+  optimizeDeps: { noDiscovery: true, include: ['dayjs', 'js-beautify/js/lib/beautifier.min.js'] },
   test: {
     environment: 'jsdom',
     globals: true,

@@ -91,6 +91,26 @@ body:has(.workspace.expanded){overflow:hidden}
 .retry-actions button{border:1px solid #dfd6d3;background:white;color:#544942;border-radius:8px;padding:7px 13px;cursor:pointer}
 .retry-actions button:first-child:not(:only-child){color:#5244c2;border-color:#cfc9f7}
 .retry-actions button:hover{background:#f2efff}
+.chat-column:not(.history-panel){background:#f9f9f8;min-width:0}
+.chat-column .panel-heading{padding:14px 16px;gap:6px}
+.panel-heading h1{font-size:17px}
+.panel-heading .more-button{font-size:12px}
+.panel-heading .eyebrow,.statusbar{display:none}
+.chat-column .chat-content{display:flex;flex:1;min-height:0;flex-direction:column;overflow:hidden;padding:0 10px 10px}
+.chat-content .thread-scroll{flex:1;min-height:0;overflow:auto;padding:6px 8px 14px}
+.chat-content .chat-log{overflow:visible}
+.agent-line{display:flex;align-items:center;gap:8px;color:#727887;font-size:13px}
+.agent-line span{display:grid;place-items:center;border-radius:50%;width:28px;height:28px;background:#d8ecff;color:#315dda}
+.thread-scroll .ai-message,.thread-scroll .app-card{margin-left:14px;border-left:2px solid #e4e6eb;padding-left:15px}
+.chat-log .user-message{background:#e9edff;color:#28365e}
+.composer{flex:none;max-height:55%;overflow:auto;background:white;border:1px solid #e7e7eb;box-shadow:0 3px 16px #28335509;border-radius:20px;padding:12px}
+.composer .prompt-label,.composer .model-choice,.composer .prompt-tools{margin:3px 0}
+.composer .prompt-input textarea{min-height:56px!important;height:56px!important;box-shadow:none;padding:7px}
+.composer .send-button{background:#22242b;border:0;border-radius:16px}
+.composer .send-button:disabled{opacity:.48}
+@media(max-width:800px){.chat-column:not(.history-panel){height:80dvh}.workspace:not(.collapsed){grid-template-rows:auto 85dvh}}
+@media(min-width:740px) and (max-width:800px){.workspace:not(.collapsed){grid-template-columns:36px 300px minmax(0,1fr);grid-template-rows:calc(100dvh - 80px)}.workspace:not(.collapsed) .preview-column{grid-column:3;grid-row:1}.workspace:not(.collapsed) .chat-column{height:100%;max-height:none}.workspace:not(.collapsed) .left-rail{grid-row:1}}
+
 
 
 
