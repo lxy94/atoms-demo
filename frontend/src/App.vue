@@ -1,9 +1,9 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, CircleCheck, Clock, CopyDocument, Document, Download, Files, MagicStick, Monitor, Refresh, Setting, VideoPlay } from '@element-plus/icons-vue'
 import { consumeSseStream } from './lib/api.js'
 import { securePreviewDocument } from './lib/preview.js'
-import { createWorkspaceStore } from './lib/workspace.js'
+import { createWorkspaceStore, VERSION_LIMIT } from './lib/workspace.js'
 
 const store = createWorkspaceStore()
 const quota = ref({ remaining: 20, limit: 20, online: false })
@@ -72,9 +72,27 @@ function persist() {
 }
 watch([versions, activeId, criteria], persist, { deep: true })
 function selectVersion(version) { showPreview(); activeId.value = version.id; if (version.criteria) criteria.value = version.criteria; frameKey.value++; }
+const promptInput = ref(null)
+async function improve(version) {
+  if (busy.value) return
+  selectVersion(version)
+  showPanel(false)
+  error.value = ''
+  await nextTick()
+  promptInput.value?.focus()
+}
+function addVersion(version, sourceId) {
+  const list = [version, ...versions.value]
+  if (list.length > VERSION_LIMIT) {
+    // Retain the source even when editing the oldest saved version.
+    list.splice(list.at(-1).id === sourceId ? -2 : -1, 1)
+  }
+  versions.value = list
+  selectVersion(version)
+}
 function restoreVersion(version) {
-  const restored = { ...version, id: crypto.randomUUID(), title: `${version.title} · 恢复`, createdAt: new Date().toISOString() }
-  versions.value.unshift(restored); versions.value = versions.value.slice(0, 10); selectVersion(restored)
+  const restored = { ...version, criteria: version.criteria?.map(item => ({ ...item })), id: crypto.randomUUID(), title: `${version.title} · 恢复`, createdAt: new Date().toISOString() }
+  addVersion(restored, version.id)
 }
 async function refreshQuota() {
   const origin = import.meta.env.VITE_API_BASE_URL
@@ -86,23 +104,25 @@ async function generate() {
   if (!text || busy.value || quota.value.remaining <= 0) return
   const origin = import.meta.env.VITE_API_BASE_URL
   if (!origin) { error.value = '生成服务尚未配置。你仍可体验右侧示例应用。'; return }
+  const source = current.value
+  const previousCriteria = criteria.value.map(c => c.text)
   error.value = ''; pendingCriteria = null; busy.value = true; streamHtml.value = ''; stage.value = '正在连接生成服务…'; controller.value = new AbortController()
   try {
-    const response = await fetch(`${origin}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: text, currentHtml: current.value?.html || '', previousCriteria: criteria.value.map(c => c.text) }), signal: controller.value.signal })
+    const response = await fetch(`${origin}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: text, currentHtml: source.html, previousCriteria }), signal: controller.value.signal })
     if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.message || `请求失败 (${response.status})`) }
-    await consumeSseStream(response.body, handleEvent, controller.value.signal)
+    await consumeSseStream(response.body, (type, data) => handleEvent(type, data, source, text), controller.value.signal)
   } catch (e) { if (e.name !== 'AbortError') error.value = e.message || '生成失败，请稍后重试。' }
   finally { busy.value = false; stage.value = ''; controller.value = null; streamHtml.value = ''; refreshQuota() }
 }
-function handleEvent(type, data) {
+function handleEvent(type, data, source, text) {
   if (type === 'status') stage.value = data.stage || '正在生成…'
   if (type === 'delta') streamHtml.value += data.text || ''
   if (type === 'criteria') pendingCriteria = (data.items || []).map(text => ({ text, checked: false }))
   if (type === 'done' && data.html) {
-    const nextCriteria = pendingCriteria || criteria.value
-    const version = { id: crypto.randomUUID(), title: prompt.value.trim().slice(0, 34), prompt: prompt.value.trim(), html: data.html, criteria: nextCriteria, createdAt: new Date().toISOString() }
-    criteria.value = nextCriteria
-    versions.value.unshift(version); versions.value = versions.value.slice(0, 10); activeId.value = version.id; frameKey.value++; prompt.value = ''; showPreview()
+    const nextCriteria = pendingCriteria || criteria.value.map(item => ({ ...item, checked: false }))
+    const version = { id: crypto.randomUUID(), title: text.slice(0, 34), prompt: text, parentId: source.id, parentTitle: source.title, html: data.html, criteria: nextCriteria, createdAt: new Date().toISOString() }
+    addVersion(version, source.id)
+    if (prompt.value.trim() === text) prompt.value = ''
   }
   if (type === 'error') error.value = data.message || '生成失败。'
 }
@@ -126,13 +146,19 @@ onUnmounted(() => { clearInterval(quotaTimer); stop() })
       <aside class="left-rail">
         <button class="rail-item" :class="{ active: !collapsed && !historyOpen }" @click="showPanel(false)" aria-label="工作区"><el-icon><Monitor /></el-icon></button><button class="rail-item" aria-label="历史" title="版本历史" :class="{ active: !collapsed && historyOpen }" @click="showPanel(true)"><el-icon><Clock /></el-icon></button><div class="rail-spacer"></div><button class="rail-item" aria-label="查看代码" @click="activeTab = 'code'; previewPanel?.scrollIntoView()"><el-icon><Files /></el-icon></button>
       </aside>
-      <section v-show="!collapsed && historyOpen" class="chat-column history-panel"><div class="history-heading"><strong>版本历史 · {{ versions.length }}</strong><el-button text @click="showPanel(false)">返回工作区</el-button></div><div class="history-list"><div v-for="version in versions" :key="version.id" class="history-item" :class="{ active: activeId === version.id }" ><button class="version-select" :disabled="busy" @click="selectVersion(version)"><span class="history-indicator"></span><span class="history-copy"><strong>{{ version.title }}</strong><small>{{ version.sample ? '示例版本' : formatTime(version.createdAt) }}</small></span></button><el-button :disabled="busy" v-if="!version.sample" text class="restore-button" @click.stop="restoreVersion(version)">恢复</el-button></div></div></section>
+      <section v-show="!collapsed && historyOpen" class="chat-column history-panel"><div class="history-heading"><strong>版本历史 · {{ versions.length }}</strong><el-button text @click="showPanel(false)">返回工作区</el-button></div><div class="history-list"><div v-for="version in versions" :key="version.id" class="history-item" :class="{ active: activeId === version.id }" ><button class="version-select" :disabled="busy" @click="selectVersion(version)"><span class="history-indicator"></span><span class="history-copy"><strong>{{ version.title }}</strong><small>{{ version.sample ? '示例版本' : formatTime(version.createdAt) }}</small><small v-if="version.parentTitle" class="source-title">基于 {{ version.parentTitle }}</small></span></button>
+          <el-button text type="primary" :disabled="busy" @click="improve(version)">继续优化</el-button>
+          <el-button :disabled="busy" v-if="!version.sample" text class="restore-button" @click.stop="restoreVersion(version)">恢复</el-button></div></div></section>
       <section v-show="!collapsed && !historyOpen" class="chat-column">
         <div class="panel-heading"><div><div class="eyebrow">YOUR CREATIVE SPACE</div><h1>把想法变成应用</h1><p>描述你想做什么，AI 会为你搭建一个可交互的网页。</p></div><el-button text class="more-button" @click="collapsed = true">收起</el-button></div>
         <div class="chat-content">
           <div class="welcome-card"><div class="welcome-icon"><el-icon><MagicStick /></el-icon></div><div><strong>你好，Builder</strong><p>从一个小想法开始，看看它如何变成真实的产品。</p></div></div>
-          <div class="prompt-label"><span>描述你的应用</span><span class="char-count">{{ prompt.length }} / 3000</span></div>
-          <el-input v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="5" maxlength="3000" resize="none" placeholder="例如：做一个极简习惯追踪器，可以添加习惯、记录每日完成情况，并显示连续打卡天数…" />
+          <div v-if="!current.sample || versions.length > 1" class="edit-source">
+            <span>基于「{{ current.title }}」生成新版本</span>
+            <el-button text type="primary" :disabled="busy" @click="showPanel(true)">切换版本</el-button>
+          </div>
+          <div class="prompt-label"><span>{{ current.sample ? '描述你的应用' : '希望如何优化？' }}</span><span class="char-count">{{ prompt.length }} / 3000</span></div>
+          <el-input ref="promptInput" v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="5" maxlength="3000" resize="none" :placeholder="current.sample ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
           <div class="prompt-tools"><span class="hint"><el-icon><CircleCheck /></el-icon> 清晰描述，效果更好</span><el-button v-if="busy" class="send-button stop-button" @click="stop">停止生成</el-button><el-button v-else type="primary" class="send-button" :disabled="!prompt.trim() || !quota.remaining" @click="generate"><el-icon><MagicStick /></el-icon> 开始生成</el-button></div>
           <div v-if="busy" class="generating-status"><span class="loading-orb"></span><span>{{ stage || '正在构建你的应用…' }}</span></div>
           <el-alert v-if="error" :title="error" type="warning" :closable="true" show-icon class="error-alert" @close="error = ''" />

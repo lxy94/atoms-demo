@@ -34,3 +34,7 @@ body:has(.workspace.expanded){overflow:hidden}
   .workspace.collapsed .preview-column{min-height:0}
   .statusbar,.browser-bar{display:none}
 }
+.edit-source{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;background:#f5f5ff;color:#544acb;padding:6px 10px;border-radius:10px;font-size:12px;overflow-wrap:anywhere}
+.edit-source .el-button,.history-item .el-button{padding:5px;margin:0;font-size:12px}
+.history-copy .source-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#7067ce}
+.history-item{min-width:0;gap:3px}
