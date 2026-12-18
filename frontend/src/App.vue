@@ -272,15 +272,41 @@ async function refreshQuota() {
     if (sequence === quotaSequence) quota.value.online = false
   }
 }
-async function generate() {
-  const text = combined.value
-  if (text.length > 3000) return
-  if (!text || creating.value || busy.value || quota.value.remaining <= 0) return
-  const origin = import.meta.env.VITE_API_BASE_URL
-  if (!origin) { error.value = '生成服务尚未配置，可在历史版本中体验示例应用。'; return }
+const failures = ref({})
+const failed = computed(() => failures.value[current.value.id])
+const failurePanel = ref(null)
+function showFailure(source, payload, message, retryable = true) {
+  failures.value[source.id] = { payload, message, retryable }
+  nextTick(() => failurePanel.value?.scrollIntoView({ block: 'nearest' }))
+}
+function editFailure() {
+  delete failures.value[current.value.id]
+  promptInput.value?.focus()
+}
+async function generate(retry = false) {
   const source = current.value
+  const text = combined.value
+  const origin = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://127.0.0.1:10000' : '')
   const useSource = !source.blank && (!source.sample || optimizing.value)
   const previousCriteria = criteria.value.map(c => c.text)
+  const previous = failed.value?.payload
+  const reuse = previous && previous.prompt === text && previous.currentHtml === (useSource ? source.html : '')
+  if (busy.value || creating.value || !text || text.length > 3000) return
+  if (retry === true && !reuse) return
+  if (!reuse && quota.value.remaining <= 0) return
+  const payload = reuse ? previous : {
+    requestKey: crypto.randomUUID(), prompt: text, model: model.value,
+    sessionId: source.blank ? source.id : undefined,
+    parentId: source.conversation && !source.blank ? source.remoteId || source.id : undefined,
+    currentHtml: useSource ? source.html : '', previousCriteria: useSource ? previousCriteria : []
+  }
+  delete failures.value[source.id]
+  if (!origin) {
+    showFailure(source, payload, '当前是示例模式，尚未连接生成服务。', false)
+    return
+  }
+  let retryable = true
+  let timedOut = false
   const request = new AbortController()
   pauseNotice.value = ''
   activeRequest = request
@@ -291,18 +317,25 @@ async function generate() {
   let failure
   error.value = ''
   busy.value = true
-  stage.value = '正在连接生成服务…'
+  stage.value = retry === true ? '正在重试…' : '正在连接生成服务…'
+  const timeout = setTimeout(() => {
+    timedOut = true
+    request.abort()
+  }, 180000)
   try {
     const response = await fetch(`${origin}/api/generate`, {
       method: 'POST',
       headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: text, model: model.value, sessionId: source.blank ? source.id : undefined, parentId: source.conversation && !source.blank ? source.remoteId || source.id : undefined, currentHtml: useSource ? source.html : '', previousCriteria: useSource ? previousCriteria : [] }),
+      body: JSON.stringify(payload),
       signal: request.signal
     })
+    if (timedOut) throw new Error()
     if (!isCurrent()) return
     if (!response.ok) {
       const body = await response.json().catch(() => ({}))
-      throw new Error(body.message || `请求失败 (${response.status})`)
+      retryable = ![400, 401, 403, 404].includes(response.status) && !['quota_exhausted','model_unconfigured'].includes(body.code)
+      if (response.status === 429) throw new Error(body.code === 'quota_exhausted' ? '体验额度已用完。' : '本小时生成次数已达上限，请稍后重试。')
+      throw new Error(body.message || '生成服务暂时不可用，请稍后重试。')
     }
     await consumeSseStream(response.body, (type, data) => {
       if (!isCurrent() || html || failure) return
@@ -322,6 +355,7 @@ async function generate() {
       if (type === 'error') failure = data.message || '生成失败。'
       if (type === 'done' && typeof data.html === 'string' && data.html.trim()) { html = data.html; savedVersion = data.version }
     }, request.signal)
+    if (timedOut) throw new Error('生成超时')
     if (!isCurrent() || current.value.id !== source.id) return
     if (!html) throw new Error(failure || '生成中断，已保留原页面，请重试。')
     if (savedVersion && !turns.value.some(t => t.id === savedVersion.id)) turns.value.unshift(savedVersion)
@@ -338,9 +372,13 @@ async function generate() {
     optimizing.value = false
     if (source.blank) versions.value = versions.value.filter(v => v.id !== source.id)
   } catch (e) {
-    if (isCurrent()) error.value = e.message || '生成失败，请稍后重试。'
+    if (activeRequest === request) {
+      const message = timedOut ? '等待生成结果超时。' : e instanceof TypeError ? '网络连接中断，请检查网络后重试。' : e.message || '生成失败。'
+      showFailure(source, payload, message, retryable)
+    }
   } finally {
-    if (isCurrent()) finishRequest()
+    clearTimeout(timeout)
+    if (activeRequest === request) finishRequest()
   }
 }
 function finishRequest() {
@@ -468,10 +506,18 @@ onUnmounted(() => {
           <div v-for="(item,i) in queued" :key="i" class="pending-item"><span>{{ i+1 }}. {{ item }}</span><button :disabled="busy" @click="queued.splice(i,1)">移除</button></div>
           <div class="prompt-label"><span>{{ (current.sample && !optimizing) || current.blank ? '描述你的应用' : '希望如何优化？' }}</span><span class="char-count">{{ combined.length }} / 3000</span></div>
           <el-input ref="promptInput" :disabled="busy" v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="messages.length ? 2 : 5" maxlength="3000" resize="none" :placeholder="(current.sample && !optimizing) || current.blank ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
-          <div class="prompt-tools"><el-button text :disabled="busy || !prompt.trim() || combined.length > 3000" @click="appendRequirement">＋ 追加要求</el-button><el-button v-if="busy" class="send-button stop-button" :disabled="pausing || saving" @click="pause">{{ saving ? '校验与保存中' : pausing ? '暂停中…' : '暂停' }}</el-button><el-button v-else type="primary" class="send-button" :disabled="!combined || combined.length > 3000 || !quota.remaining" @click="generate"><el-icon><MagicStick /></el-icon> {{ queued.length ? '合并生成 · 1 次' : optimizing ? '生成新版本' : '开始生成' }}</el-button></div>
+          <div class="prompt-tools"><el-button text :disabled="busy || !prompt.trim() || combined.length > 3000" @click="appendRequirement">＋ 追加要求</el-button><el-button v-if="busy" class="send-button stop-button" :disabled="pausing || saving" @click="pause">{{ saving ? '校验与保存中' : pausing ? '暂停中…' : '暂停' }}</el-button><el-button v-else type="primary" class="send-button" :disabled="!combined || combined.length > 3000 || !quota.remaining" @click="generate()"><el-icon><MagicStick /></el-icon> {{ queued.length ? '合并生成 · 1 次' : optimizing ? '生成新版本' : '开始生成' }}</el-button></div>
           <small class="batch-note">{{ combined.length > 3000 ? '合计超过 3000 字，请精简后再生成' : '可连续追加，点击生成才调用一次模型。' }}</small>
           <p v-if="pauseNotice" role="status" class="batch-note">{{ pauseNotice }}</p>
           <div v-if="busy" class="generating-status"><span class="loading-orb"></span><span>{{ stage || '正在构建你的应用…' }}</span></div>
+          <section v-if="failed && !busy" class="failed-turn" role="alert" ref="failurePanel">
+            <div class="failed-heading"><span aria-hidden="true">!</span> {{ failed.message }}</div>
+            <p>已保留原页面和输入内容。{{ failed.retryable ? '重新生成可能消耗 1 次额度。' : '' }}</p>
+            <div class="retry-actions">
+              <button v-if="failed.retryable && failed.payload.prompt === combined" type="button" @click="generate(true)"><el-icon><Refresh /></el-icon>重试</button>
+              <button type="button" @click="editFailure">{{ failed.payload.prompt === combined ? '修改要求' : '继续编辑' }}</button>
+            </div>
+          </section>
           <el-alert v-if="error" :title="error" type="warning" :closable="true" show-icon class="error-alert" @close="error = ''" />
           <div v-if="current.sample && !optimizing" class="suggestion-title">灵感起点 <span>点击体验示例，免费且无需 API</span></div>
           <button v-if="current.sample && !optimizing" class="suggestion-card" @click="prompt = '帮我设计一个清爽好用的个人任务管理应用，可以添加任务、完成任务并按状态查看。'">

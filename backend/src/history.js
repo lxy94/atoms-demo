@@ -25,9 +25,9 @@ export function context(turns, parent) {
   })
 }
 
-export async function saveTurn(pool, key, parent, prompt, result, sessionId) {
+export async function saveTurn(pool, key, parent, prompt, result, sessionId, requestKey) {
   const version = {
-    id: randomUUID(), conversation: parent?.conversation || sessionId || randomUUID(), model: 'deepseek',
+    requestKey, id: randomUUID(), conversation: parent?.conversation || sessionId || randomUUID(), model: 'deepseek',
     parentId: parent?.id, parentTitle: parent?.title,
     createdAt: new Date().toISOString(), title: result.appName || [...(result.html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1].trim() || prompt)].slice(0, 12).join(''), prompt,
     reply: result.reply || '已生成页面。验收项：' + result.criteria.join('、'),

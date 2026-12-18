@@ -83,5 +83,14 @@ body:has(.workspace.expanded){overflow:hidden}
 .optimization-heading{min-width:0;flex:1}
 .optimization-heading>div{font-size:12px;font-weight:600;color:#6259ef}
 .optimization-heading h1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:5px 0}
+.failed-turn{margin:12px 0;padding:14px;border:1px solid #f2d6c9;border-radius:12px;background:#fff9f6;color:#65372a;font-size:13px;line-height:1.55}
+.failed-heading,.retry-actions,.retry-actions button{display:flex;align-items:center;gap:7px}
+.failed-heading{font-weight:600}
+.failed-heading span{flex:none;border-radius:50%;width:18px;text-align:center;background:#c15430;color:white;line-height:18px}
+.failed-turn p{margin:6px 0 12px;font-size:12px;color:#815d51}
+.retry-actions button{border:1px solid #dfd6d3;background:white;color:#544942;border-radius:8px;padding:7px 13px;cursor:pointer}
+.retry-actions button:first-child:not(:only-child){color:#5244c2;border-color:#cfc9f7}
+.retry-actions button:hover{background:#f2efff}
+
 
 
