@@ -6,7 +6,7 @@ export function validateGeneration(text) {
   if (!value || !Array.isArray(value.criteria) || value.criteria.length < 3 || value.criteria.length > 5 || value.criteria.some(x => typeof x !== 'string' || !x.trim())) throw new Error('Model response must include 3 to 5 acceptance criteria')
   if (typeof value.html !== 'string' || !value.html.trim()) throw new Error('Model response is missing HTML')
   if (Buffer.byteLength(value.html, 'utf8') > MAX_HTML_BYTES) throw new Error('Generated HTML exceeds 30 KB')
-  return { criteria: value.criteria.map(x => x.trim()), html: value.html }
+  return { ...(typeof value.reply === 'string' ? { reply: value.reply.slice(0, 500) } : {}), criteria: value.criteria.map(x => x.trim()), html: value.html }
 }
 
 export async function readProviderStream(body, onContent = () => {}) {

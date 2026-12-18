@@ -1,4 +1,5 @@
 <script setup>
+import { downloadProject } from './lib/archive.js'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, CircleCheck, Clock, CopyDocument, Document, Download, Files, MagicStick, Monitor, Refresh, Setting, VideoPlay } from '@element-plus/icons-vue'
 import { consumeSseStream } from './lib/api.js'
@@ -58,6 +59,50 @@ const currentHtml = computed(() => current.value?.html || sampleHtml)
 const previewHtml = computed(() => securePreviewDocument(currentHtml.value))
 const completed = computed(() => criteria.value.filter(c => c.checked).length)
 
+const sample = versions.value[0]
+const turns = ref([])
+const historyTab = ref('sessions')
+const syncWarning = ref('')
+const sessions = computed(() => {
+  const groups = new Map()
+  for (const turn of turns.value) {
+    if (!groups.has(turn.conversation)) groups.set(turn.conversation, [])
+    groups.get(turn.conversation).unshift(turn)
+  }
+  return [...groups.values()]
+})
+const messages = computed(() => {
+  const chain = []
+  const byId = new Map(turns.value.map(t => [t.id, t]))
+  for (let t = byId.get(current.value.remoteId || current.value.id); t; t = byId.get(t.parentId)) chain.unshift(t)
+  return chain
+})
+function authHeaders() {
+  const name = 'atoms-workspace-token'
+  if (!localStorage.getItem(name)) localStorage.setItem(name, crypto.randomUUID())
+  return { Authorization: 'Bearer ' + localStorage.getItem(name) }
+}
+async function syncHistory() {
+  const origin = import.meta.env.VITE_API_BASE_URL
+  if (!origin) return
+  try {
+    const response = await fetch(origin + '/api/history', { headers: authHeaders() })
+    if (!response.ok) throw new Error()
+    const saved = await response.json()
+    const known = new Set(turns.value.map(t => t.id))
+    turns.value.push(...saved.filter(t => !known.has(t.id)))
+    const cached = new Set(versions.value.map(t => t.id))
+    versions.value.push(...turns.value.filter(t => !cached.has(t.id)))
+  } catch { syncWarning.value = '会话同步失败，当前显示本地记录。' }
+}
+function newSession() {
+  if (busy.value) return
+  if (!versions.value.some(v => v.id === sample.id)) versions.value.push(sample)
+  selectVersion(sample)
+  prompt.value = ''
+  error.value = ''
+  showPanel(false)
+}
 function load() {
   const data = store.load()
   if (data.versions.length) {
@@ -67,7 +112,9 @@ function load() {
   }
 }
 function persist() {
-  try { store.save({ versions: versions.value, activeId: activeId.value, criteria: criteria.value }) } catch { error.value = '浏览器存储空间不足，当前会话仍可继续使用。' }
+  const cache = versions.value.slice(0, VERSION_LIMIT)
+  if (!cache.some(v => v.id === activeId.value)) cache.splice(VERSION_LIMIT - 1, 1, current.value)
+  try { store.save({ versions: cache, activeId: activeId.value, criteria: criteria.value }) } catch { error.value = '浏览器存储空间不足，当前会话仍可继续使用。' }
 }
 watch([versions, activeId, criteria], persist, { deep: true })
 function selectVersion(version) { showPreview(); activeId.value = version.id; if (version.criteria) criteria.value = version.criteria; frameKey.value++; }
@@ -80,18 +127,14 @@ async function improve(version) {
   await nextTick()
   promptInput.value?.focus()
 }
-function addVersion(version, sourceId) {
-  const list = [version, ...versions.value]
-  if (list.length > VERSION_LIMIT) {
-    // Retain the source even when editing the oldest saved version.
-    list.splice(list.at(-1).id === sourceId ? -2 : -1, 1)
-  }
+function addVersion(version) {
+  const list = [version, ...versions.value.filter(v => v.id !== version.id)]
   versions.value = list
   selectVersion(version)
 }
 function restoreVersion(version) {
-  const restored = { ...version, criteria: version.criteria?.map(item => ({ ...item })), id: crypto.randomUUID(), title: `${version.title} · 恢复`, createdAt: new Date().toISOString() }
-  addVersion(restored, version.id)
+  const restored = { ...version, remoteId: version.remoteId || version.id, criteria: version.criteria?.map(item => ({ ...item })), id: crypto.randomUUID(), title: `${version.title} · 恢复`, createdAt: new Date().toISOString() }
+  addVersion(restored)
 }
 async function refreshQuota() {
   const origin = import.meta.env.VITE_API_BASE_URL
@@ -117,6 +160,7 @@ async function generate() {
   activeRequest = request
   const isCurrent = () => activeRequest === request && !request.signal.aborted
   let pendingCriteria
+  let savedVersion
   let html
   let failure
   error.value = ''
@@ -125,8 +169,8 @@ async function generate() {
   try {
     const response = await fetch(`${origin}/api/generate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: text, currentHtml: source.html, previousCriteria }),
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: text, parentId: source.conversation ? source.remoteId || source.id : undefined, currentHtml: source.sample ? '' : source.html, previousCriteria: source.sample ? [] : previousCriteria }),
       signal: request.signal
     })
     if (!isCurrent()) return
@@ -142,17 +186,18 @@ async function generate() {
         pendingCriteria = data.items.map(text => ({ text, checked: false }))
       }
       if (type === 'error') failure = data.message || '生成失败。'
-      if (type === 'done' && typeof data.html === 'string' && data.html.trim()) html = data.html
+      if (type === 'done' && typeof data.html === 'string' && data.html.trim()) { html = data.html; savedVersion = data.version }
     }, request.signal)
     if (!isCurrent() || current.value.id !== source.id) return
     if (!html) throw new Error(failure || '生成中断，已保留原页面，请重试。')
-    const version = {
+    if (savedVersion && !turns.value.some(t => t.id === savedVersion.id)) turns.value.unshift(savedVersion)
+    const version = savedVersion || {
       id: crypto.randomUUID(), title: text.slice(0, 34), prompt: text,
       parentId: source.id, parentTitle: source.title, html,
       criteria: pendingCriteria || previousCriteria.map(text => ({ text, checked: false })),
       createdAt: new Date().toISOString()
     }
-    addVersion(version, source.id)
+    addVersion(version)
     if (prompt.value.trim() === text) prompt.value = ''
   } catch (e) {
     if (isCurrent()) error.value = e.message || '生成失败，请稍后重试。'
@@ -173,10 +218,9 @@ function stop() {
   request.abort()
 }
 function copyPrompt(text) { navigator.clipboard?.writeText(text) }
-function downloadHtml() { const blob = new Blob([current.value?.html || ''], { type: 'text/html' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'atoms-demo.html'; a.click(); URL.revokeObjectURL(url) }
 function formatTime(value) { return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(new Date(value)) }
 let quotaTimer
-onMounted(() => { load(); refreshQuota(); quotaTimer = setInterval(refreshQuota, 45000) })
+onMounted(() => { load(); syncHistory(); refreshQuota(); quotaTimer = setInterval(refreshQuota, 45000) })
 onUnmounted(() => {
   clearInterval(quotaTimer)
   quotaSequence++
@@ -194,16 +238,39 @@ onUnmounted(() => {
 
     <section class="workspace" :class="{ collapsed, expanded }">
       <aside class="left-rail">
-        <button class="rail-item" :class="{ active: !collapsed && !historyOpen }" @click="showPanel(false)" aria-label="工作区"><el-icon><Monitor /></el-icon></button><button class="rail-item" aria-label="历史" title="版本历史" :class="{ active: !collapsed && historyOpen }" @click="showPanel(true)"><el-icon><Clock /></el-icon></button><div class="rail-spacer"></div><button class="rail-item" aria-label="查看代码" @click="activeTab = 'code'; previewPanel?.scrollIntoView()"><el-icon><Files /></el-icon></button>
+        <button class="rail-item" :class="{ active: !collapsed && !historyOpen }" @click="showPanel(false)" aria-label="工作区"><el-icon><Monitor /></el-icon></button><button class="rail-item" aria-label="历史" title="会话与版本历史" :class="{ active: !collapsed && historyOpen }" @click="showPanel(true)"><el-icon><Clock /></el-icon></button><div class="rail-spacer"></div><button class="rail-item" aria-label="查看代码" @click="activeTab = 'code'; previewPanel?.scrollIntoView()"><el-icon><Files /></el-icon></button>
       </aside>
-      <section v-show="!collapsed && historyOpen" class="chat-column history-panel"><div class="history-heading"><strong>版本历史 · {{ versions.length }}</strong><el-button text @click="showPanel(false)">返回工作区</el-button></div><div class="history-list"><div v-for="version in versions" :key="version.id" class="history-item" :class="{ active: activeId === version.id }" ><button class="version-select" :disabled="busy" @click="selectVersion(version)"><span class="history-indicator"></span><span class="history-copy"><strong>{{ version.title }}</strong><small>{{ version.sample ? '示例版本' : formatTime(version.createdAt) }}</small><small v-if="version.parentTitle" class="source-title">基于 {{ version.parentTitle }}</small></span></button>
+      <section v-show="!collapsed && historyOpen" class="chat-column history-panel"><div class="history-heading"><strong>历史记录</strong><el-button text @click="showPanel(false)">返回工作区</el-button></div>
+        <div class="thread-tabs">
+          <button :class="{ chosen: historyTab === 'sessions' }" @click="historyTab = 'sessions'">会话 {{ sessions.length }}</button>
+          <button :class="{ chosen: historyTab === 'versions' }" @click="historyTab = 'versions'">版本 {{ versions.length }}</button>
+          <el-button text :disabled="busy" @click="newSession">＋ 新会话</el-button>
+        </div>
+        <p v-if="syncWarning">{{ syncWarning }}</p>
+        <div v-if="historyTab === 'sessions'" class="threads">
+          <p v-if="!sessions.length">完成生成后，会话会显示在这里。旧版作品请查看「版本」。</p>
+          <details v-for="group in sessions" :key="group[0].conversation" :open="group[0].conversation === current.conversation">
+            <summary>{{ group[0].title }} · {{ group.length }} 轮</summary>
+            <article v-for="turn in group" :key="turn.id">
+              <b>你</b> {{ turn.prompt }}<p>AI · {{ turn.reply }}</p>
+              <el-button text type="primary" :disabled="busy" @click="improve(turn)">从这轮继续</el-button>
+              <el-button text @click="downloadProject(turn)">源码 ZIP</el-button>
+            </article>
+          </details>
+        </div>
+        <div v-else class="history-list"><div v-for="version in versions" :key="version.id" class="history-item" :class="{ active: activeId === version.id }" ><button class="version-select" :disabled="busy" @click="selectVersion(version)"><span class="history-indicator"></span><span class="history-copy"><strong>{{ version.title }}</strong><small>{{ version.sample ? '示例版本' : formatTime(version.createdAt) }}</small><small v-if="version.parentTitle" class="source-title">基于 {{ version.parentTitle }}</small></span></button>
           <el-button text type="primary" :disabled="busy" @click="improve(version)">继续优化</el-button>
           <el-button :disabled="busy" v-if="!version.sample" text class="restore-button" @click.stop="restoreVersion(version)">恢复</el-button></div></div></section>
       <section v-show="!collapsed && !historyOpen" class="chat-column">
-        <div class="panel-heading"><div><div class="eyebrow">YOUR CREATIVE SPACE</div><h1>把想法变成应用</h1><p>描述你想做什么，AI 会为你搭建一个可交互的网页。</p></div><el-button text class="more-button" @click="collapsed = true">收起</el-button></div>
+        <div class="panel-heading"><div><div class="eyebrow">YOUR CREATIVE SPACE</div><h1>把想法变成应用</h1><p>描述你想做什么，AI 会为你搭建一个可交互的网页。</p></div><el-button text :disabled="busy" @click="newSession">新会话</el-button><el-button text class="more-button" @click="collapsed = true">收起</el-button></div>
         <div class="chat-content">
-          <div class="welcome-card"><div class="welcome-icon"><el-icon><MagicStick /></el-icon></div><div><strong>你好，Builder</strong><p>从一个小想法开始，看看它如何变成真实的产品。</p></div></div>
-          <div v-if="!current.sample || versions.length > 1" class="edit-source">
+          <div v-if="messages.length" class="threads">
+            <details open><summary>当前会话 · {{ messages.length }} 轮</summary>
+              <article v-for="turn in messages" :key="turn.id"><b>你</b> {{ turn.prompt }}<p>AI · {{ turn.reply }}</p></article>
+            </details>
+          </div>
+          <div v-else class="welcome-card"><div class="welcome-icon"><el-icon><MagicStick /></el-icon></div><div><strong>你好，Builder</strong><p>从一个小想法开始，看看它如何变成真实的产品。</p></div></div>
+          <div v-if="!current.sample" class="edit-source">
             <span>基于「{{ current.title }}」生成新版本</span>
             <el-button text type="primary" :disabled="busy" @click="showPanel(true)">切换版本</el-button>
           </div>
@@ -216,18 +283,18 @@ onUnmounted(() => {
           <button class="suggestion-card" @click="prompt = '帮我设计一个清爽好用的个人任务管理应用，可以添加任务、完成任务并按状态查看。'">
             <span class="suggestion-icon"><el-icon><CircleCheck /></el-icon></span><span class="suggestion-copy"><strong>个人任务管理器</strong><small>添加任务 · 状态追踪 · 简洁清爽</small></span><el-icon class="suggestion-arrow"><ArrowUp /></el-icon>
           </button>
-          <div class="privacy-note"><el-icon><Setting /></el-icon> 工作区仅保存在当前浏览器 · 全局 20 次，每 IP 每小时 3 次 · 单次最多 6,000 tokens</div>
+          <div class="privacy-note"><el-icon><Setting /></el-icon> 成功生成的会话与源码存入数据库，通过此浏览器访问 · 全局 20 次，每 IP 每小时 3 次 · 单次最多 6,000 tokens</div>
         </div>
       </section>
 
       <section ref="previewPanel" class="preview-column" data-testid="preview-panel">
-        <div class="preview-toolbar"><div class="preview-tabs"><button :class="{ selected: activeTab === 'preview' }" @click="activeTab = 'preview'"><el-icon><VideoPlay /></el-icon> 预览</button><button :class="{ selected: activeTab === 'code' }" @click="activeTab = 'code'"><el-icon><Document /></el-icon> 代码</button></div><div class="preview-actions"><el-button v-if="collapsed && !expanded" text @click="collapsed = false">展开</el-button><el-button text @click="expanded = !expanded">{{ expanded ? '退出全屏' : '全屏' }}</el-button><span class="live-label"><i></i> LIVE PREVIEW</span><el-button text class="toolbar-button" @click="frameKey++"><el-icon><Refresh /></el-icon></el-button><el-button text class="toolbar-button" @click="downloadHtml"><el-icon><Download /></el-icon></el-button></div></div>
+        <div class="preview-toolbar"><div class="preview-tabs"><button :class="{ selected: activeTab === 'preview' }" @click="activeTab = 'preview'"><el-icon><VideoPlay /></el-icon> 预览</button><button :class="{ selected: activeTab === 'code' }" @click="activeTab = 'code'"><el-icon><Document /></el-icon> 代码</button></div><div class="preview-actions"><el-button v-if="collapsed && !expanded" text @click="collapsed = false">展开</el-button><el-button text @click="expanded = !expanded">{{ expanded ? '退出全屏' : '全屏' }}</el-button><span class="live-label"><i></i> LIVE PREVIEW</span><el-button text class="toolbar-button" @click="frameKey++"><el-icon><Refresh /></el-icon></el-button><el-button text class="toolbar-button" title="下载当前版本前后端 ZIP" @click="downloadProject(current)"><el-icon><Download /></el-icon></el-button></div></div>
         <div class="canvas-wrap">
           <div class="browser-bar"><div class="traffic-lights"><i></i><i></i><i></i></div><div class="address-bar"><el-icon><Monitor /></el-icon><span>preview.atoms.dev</span></div><div class="browser-spacer"></div></div>
           <div v-if="activeTab === 'preview'" v-fit-preview class="iframe-wrap"><iframe :style="{ zoom: previewScale, width: (100 / previewScale) + '%', height: (100 / previewScale) + '%' }" :key="frameKey" class="app-frame" :srcdoc="previewHtml" sandbox="allow-scripts" title="生成应用预览" /></div>
           <pre v-else class="code-view">{{ currentHtml }}</pre>
         </div>
-        <div class="preview-footer"><div class="preview-title"><span class="app-icon"><el-icon><Monitor /></el-icon></span><div><strong>{{ current?.title || '轻量任务板' }}</strong><small>{{ current?.sample ? '示例应用 · 可交互' : 'AI 生成 · 本地保存' }}</small></div></div><div class="preview-footer-actions"><span class="viewport-label"><el-icon><Monitor /></el-icon> Desktop</span><el-button text class="toolbar-button" @click="copyPrompt(current?.prompt || '')"><el-icon><CopyDocument /></el-icon></el-button></div></div>
+        <div class="preview-footer"><div class="preview-title"><span class="app-icon"><el-icon><Monitor /></el-icon></span><div><strong>{{ current?.title || '轻量任务板' }}</strong><small>{{ current?.sample ? '示例应用 · 可交互' : 'AI 生成 · 版本快照' }}</small></div></div><div class="preview-footer-actions"><span class="viewport-label"><el-icon><Monitor /></el-icon> Desktop</span><el-button text class="toolbar-button" @click="copyPrompt(current?.prompt || '')"><el-icon><CopyDocument /></el-icon></el-button></div></div>
         <section class="criteria-section"><div class="criteria-head" @click="criteriaOpen = !criteriaOpen"><div><strong>验收清单</strong><span class="criteria-count">{{ completed }}/{{ criteria.length }} 完成</span></div><el-button text class="collapse-button" aria-label="切换验收清单" :aria-expanded="criteriaOpen"><el-icon><component :is="criteriaOpen ? ArrowUp : ArrowDown" /></el-icon></el-button></div><div v-if="criteriaOpen" class="criteria-list"><label v-for="(item, i) in criteria" :key="i" class="criteria-item"><el-checkbox v-model="item.checked" /><span :class="{ checked: item.checked }">{{ item.text }}</span></label></div></section>
         
       </section>

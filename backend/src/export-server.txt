@@ -1,0 +1,14 @@
+import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
+const page = readFileSync(new URL('../frontend/index.html', import.meta.url))
+const port = Number(process.env.PORT || 3000)
+createServer((req, res) => {
+  if (req.url === '/health') return res.end('ok')
+  if (req.url !== '/' && req.url !== '/index.html') {
+    res.writeHead(404)
+    return res.end()
+  }
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'" })
+  res.end(page)
+}).listen(port, '127.0.0.1', () => console.log('http://127.0.0.1:' + port))

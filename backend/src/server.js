@@ -1,3 +1,4 @@
+import { owner, history, context, saveTurn } from './history.js'
 import http from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { Pool } from 'pg'
@@ -19,12 +20,18 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
   const origins = (env.FRONTEND_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173').split(',').map(x => x.trim()).filter(Boolean)
   return http.createServer(async (req, res) => {
     const origin = req.headers.origin
-    if (origin && origins.includes(origin)) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS') }
+    if (origin && origins.includes(origin)) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS') }
     if (req.method === 'OPTIONS') { res.writeHead(204); return res.end() }
     const path = new URL(req.url, 'http://localhost').pathname
     if (req.method === 'GET' && path === '/health') {
       try { const result = await pool.query('SELECT used FROM quota_global WHERE id = 1'); const used = Number(result.rows[0]?.used || 0); const limit = Number(env.GLOBAL_LIMIT || 20); return json(res, 200, { ok: true, remaining: Math.max(0, limit - used), limit }) }
       catch { return json(res, 503, { ok: false, message: 'Quota database unavailable' }) }
+    }
+    const key = owner(req)
+    if (req.method === 'GET' && path === '/api/history') {
+      if (!key) return json(res, 401, { message: '缺少工作区凭证' })
+      try { return json(res, 200, await history(pool, key)) }
+      catch { return json(res, 503, { message: '历史会话暂时不可用' }) }
     }
     if (req.method !== 'POST' || path !== '/api/generate') return json(res, 404, { error: 'not_found' })
     let body
@@ -34,6 +41,15 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
     if (typeof body.currentHtml !== 'undefined' && (typeof body.currentHtml !== 'string' || Buffer.byteLength(body.currentHtml) > MAX_HTML_BYTES)) return json(res, 400, { code: 'invalid_html', message: 'currentHtml exceeds 30 KB' })
     if (typeof body.previousCriteria !== 'undefined' && (!Array.isArray(body.previousCriteria) || body.previousCriteria.length > 5 || body.previousCriteria.some(x => typeof x !== 'string' || x.length > 250))) return json(res, 400, { code: 'invalid_criteria', message: 'previousCriteria must contain at most 5 short strings' })
     if (!env.DEEPSEEK_API_KEY) return json(res, 503, { code: 'model_unconfigured', message: 'Generation service is not configured yet.' })
+    let parent, thread = ''
+    if (body.parentId) {
+      try {
+        const turns = key ? await history(pool, key) : []
+        parent = turns.find(t => t.id === body.parentId)
+        if (!parent) return json(res, 404, { message: '找不到所选版本' })
+        thread = context(turns, parent)
+      } catch { return json(res, 503, { message: '读取会话失败' }) }
+    }
     const rawIp = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').toString().split(',').at(-1).trim()
     let reservation
     try { reservation = await reserveAttempt({ pool, ipHash: hashIp(rawIp, env.RATE_LIMIT_SALT || 'local-development-salt'), globalLimit: Number(env.GLOBAL_LIMIT || 20), ipLimit: Number(env.IP_HOURLY_LIMIT || 3) }) }
@@ -46,11 +62,13 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
     const send = (event, data) => { if (!res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`) }
     send('status', { stage: 'DeepSeek 正在生成页面与验收清单…' })
     try {
-      const result = await generate({ prompt: body.prompt.trim(), currentHtml: body.currentHtml || '', previousCriteria: body.previousCriteria || [], apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || 'deepseek-chat', fetchImpl, signal: controller.signal, onEvent: (type, data) => { if (type === 'model_delta') send('delta', data) } })
+      const result = await generate({ prompt: body.prompt.trim(), thread, currentHtml: parent?.html || body.currentHtml || '', previousCriteria: body.previousCriteria || [], apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || 'deepseek-chat', fetchImpl, signal: controller.signal, onEvent: (type, data) => { if (type === 'model_delta') send('delta', data) } })
+      if (controller.signal.aborted) return
+      const version = key ? await saveTurn(pool, key, parent, body.prompt.trim(), result) : undefined
       send('criteria', { items: result.criteria })
-      send('done', { html: result.html, remaining: reservation.remaining })
+      send('done', { version, html: result.html, remaining: reservation.remaining })
     } catch (e) {
-      if (!controller.signal.aborted) send('error', { code: 'generation_failed', message: e.message || 'Generation failed' })
+      if (!controller.signal.aborted) send('error', { code: 'generation_failed', message: '生成或保存版本失败，请稍后重试。' })
     } finally { if (!res.destroyed) res.end() }
   })
 }

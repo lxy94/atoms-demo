@@ -38,3 +38,15 @@ body:has(.workspace.expanded){overflow:hidden}
 .edit-source .el-button,.history-item .el-button{padding:5px;margin:0;font-size:12px}
 .history-copy .source-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#7067ce}
 .history-item{min-width:0;gap:3px}
+.thread-tabs{display:flex;align-items:center;gap:6px;margin:12px 0}
+.thread-tabs button{border:0;background:transparent;color:#676a80;padding:7px 10px;cursor:pointer;border-radius:8px;font-size:12px}
+.thread-tabs .chosen{color:#5146e0;background:#efedff}
+.thread-tabs button:last-child{margin-left:auto}
+.threads{font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.threads details{border:1px solid var(--line);border-radius:12px;margin-bottom:10px}
+.threads summary{cursor:pointer;font-weight:600;padding:12px;color:#5346d7}
+.threads article{border-top:1px solid var(--line);padding:12px;white-space:pre-wrap}
+.threads article p{background:#f6f6ff;padding:10px;border-radius:9px;margin:8px 0;color:#525775}
+.chat-content .threads details[open]{max-height:200px;overflow:auto}
+.chat-content .threads summary{position:sticky;top:0;background:white}
+

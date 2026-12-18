@@ -7,5 +7,6 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process
 try {
   const sql = await readFile(fileURLToPath(new URL('../migrations/001_quota.sql', import.meta.url)), 'utf8')
   await pool.query(sql)
+  await pool.query(await readFile(new URL('../migrations/002_history.sql', import.meta.url), 'utf8'))
   console.log('Database migrations completed')
 } finally { await pool.end() }
