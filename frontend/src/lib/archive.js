@@ -1,4 +1,4 @@
-import service from '../../../backend/src/export-server.txt?raw'
+const service = __EXPORT_SERVER_TEMPLATE__
 
 // ZIP store method: little-endian headers, UTF-8 filenames, no compression.
 function fields(...values) {
