@@ -50,3 +50,26 @@ body:has(.workspace.expanded){overflow:hidden}
 .chat-content .threads details[open]{max-height:200px;overflow:auto}
 .chat-content .threads summary{position:sticky;top:0;background:white}
 
+.session-row,.app-card{border-radius:12px;background:white;border:1px solid var(--line);margin:6px 0}
+.session-row{display:flex;align-items:center;padding:0 5px;gap:6px}
+.session-row:hover,.session-row.chosen,.app-card.chosen{background:#f6f5ff;border-color:#d3ceff}
+.session-row>button:first-child,.chat-heading button,.app-card>button{border:none;background:transparent;text-align:left;color:#292847;cursor:pointer;overflow-wrap:anywhere;padding:12px;font-size:13px}
+.session-row>button:first-child{flex:1}
+.session-row small,.threads h4,.app-card small{color:#777993;font-size:12px}
+.chat-heading button{font-weight:650;font-size:15px;padding:4px 0}
+.chat-content.chatting{display:flex;flex-direction:column;flex:1;min-height:0;padding-bottom:12px}
+.chatting>*{flex:none}
+.chatting .chat-log{flex:1 0 160px;overflow-y:auto;padding-right:5px;overflow-wrap:anywhere;font-size:13px;line-height:1.6}
+.chat-log p{white-space:pre-wrap;margin:10px 0}
+.chat-log .user-message{margin-left:auto;width:fit-content;max-width:88%;background:#6259ef;color:white;padding:9px 14px;border-radius:14px 14px 3px 14px}
+.ai-message b{color:#584fdf;margin-right:6px}
+.app-card{padding:4px 8px;margin-bottom:18px}
+.app-card>button{width:100%;padding:9px 6px}
+.app-card small{margin-left:8px}
+.app-card .el-button{font-size:12px;margin:0;padding:6px}
+.chatting .prompt-label,.chatting .prompt-tools{margin:6px 0}
+.chatting .prompt-input textarea{min-height:58px!important;height:58px!important}
+.rename-dialog{border:0;border-radius:16px;width:min(360px,90vw);padding:24px;color:#282641}
+.rename-dialog::backdrop{background:#17163255}
+.rename-dialog input{display:block;width:100%;margin:16px 0;padding:11px;border:1px solid #c4c0ed;border-radius:8px}
+@media(max-width:800px){.chat-column:has(.chatting){height:80dvh}}

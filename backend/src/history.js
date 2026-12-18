@@ -8,8 +8,8 @@ export function owner(req) {
 }
 
 export async function history(pool, key) {
-  const result = await pool.query('SELECT snapshot FROM app_turns WHERE owner_hash=$1 ORDER BY created_at DESC', [key])
-  return result.rows.map(row => row.snapshot)
+  const result = await pool.query('SELECT snapshot, conversation_name FROM app_turns WHERE owner_hash=$1 ORDER BY created_at DESC, id DESC', [key])
+  return result.rows.map(row => ({ ...row.snapshot, conversationName: row.conversation_name }))
 }
 
 // Follow only the selected branch. Bound context without spending another model call.
@@ -29,7 +29,7 @@ export async function saveTurn(pool, key, parent, prompt, result) {
   const version = {
     id: randomUUID(), conversation: parent?.conversation || randomUUID(),
     parentId: parent?.id, parentTitle: parent?.title,
-    createdAt: new Date().toISOString(), title: prompt.slice(0, 34), prompt,
+    createdAt: new Date().toISOString(), title: result.appName || [...(result.html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1].trim() || prompt)].slice(0, 12).join(''), prompt,
     reply: result.reply || '已生成页面。验收项：' + result.criteria.join('、'),
     criteria: result.criteria.map(text => ({ text, checked: false })),
     html: result.html, service

@@ -33,6 +33,20 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
       try { return json(res, 200, await history(pool, key)) }
       catch { return json(res, 503, { message: '历史会话暂时不可用' }) }
     }
+    if (req.method === 'POST' && path === '/api/history/rename') {
+      if (!key) return json(res, 401, { message: '缺少工作区凭证' })
+      try {
+        const input = await readJson(req)
+        const name = input?.name
+        if (typeof name !== 'string' || name.length > 120 || typeof input.conversation !== 'string')
+          return json(res, 400, { message: '名称最多 120 个字符' })
+        const result = await pool.query(
+          'UPDATE app_turns SET conversation_name=$1 WHERE owner_hash=$2 AND conversation::text=$3 AND parent IS NULL',
+          [name.trim() || null, key, input.conversation])
+        if (!result.rowCount) return json(res, 404, { message: '未找到会话' })
+        return json(res, 200, { name: name.trim() })
+      } catch (e) { return json(res, e.status || 503, { message: '无法保存名称，请重试' }) }
+    }
     if (req.method !== 'POST' || path !== '/api/generate') return json(res, 404, { error: 'not_found' })
     let body
     try { body = await readJson(req) } catch (e) { return json(res, e.status || 400, { code: 'invalid_request', message: e.message }) }

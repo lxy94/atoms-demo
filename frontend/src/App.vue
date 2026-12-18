@@ -71,11 +71,50 @@ const sessions = computed(() => {
   }
   return [...groups.values()]
 })
-const messages = computed(() => {
-  const chain = []
-  const byId = new Map(turns.value.map(t => [t.id, t]))
-  for (let t = byId.get(current.value.remoteId || current.value.id); t; t = byId.get(t.parentId)) chain.unshift(t)
-  return chain
+const messages = computed(() => sessions.value.find(group => group[0].conversation === current.value.conversation) || [])
+const chatLog = ref(null)
+const nameDialog = ref(null)
+const editing = ref(null)
+const draftName = ref('')
+const renameError = ref('')
+const savingName = ref(false)
+function fullName(root) { return root.conversationName || root.prompt }
+function shortName(root) {
+  const chars = [...fullName(root)]
+  return chars.slice(0, 10).join('') + (chars.length > 10 ? '…' : '')
+}
+function editName(root) {
+  editing.value = root
+  draftName.value = root.conversationName || ''
+  renameError.value = ''
+  nameDialog.value.showModal()
+}
+async function saveName() {
+  if (savingName.value) return
+  savingName.value = true
+  const root = editing.value
+  try {
+    const response = await fetch(import.meta.env.VITE_API_BASE_URL + '/api/history/rename', {
+      method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversation: root.conversation, name: draftName.value })
+    })
+    if (!response.ok) throw new Error()
+    root.conversationName = (await response.json()).name
+    nameDialog.value.close()
+  } catch { renameError.value = '保存失败，请重试。' }
+  finally { savingName.value = false }
+}
+function dayLabel(turn) {
+  const day = new Date(turn.createdAt)
+  const now = new Date()
+  if (day.toDateString() === now.toDateString()) return '今天'
+  now.setDate(now.getDate() - 1)
+  return day.toDateString() === now.toDateString() ? '昨天' : day.toLocaleDateString('zh-CN')
+}
+function versionNumber(id) { return messages.value.findIndex(t => t.id === id) + 1 }
+watch([() => current.value.conversation, () => messages.value.length, historyOpen], async () => {
+  await nextTick()
+  if (chatLog.value) chatLog.value.scrollTop = chatLog.value.scrollHeight
 })
 function authHeaders() {
   const name = 'atoms-workspace-token'
@@ -117,7 +156,21 @@ function persist() {
   try { store.save({ versions: cache, activeId: activeId.value, criteria: criteria.value }) } catch { error.value = '浏览器存储空间不足，当前会话仍可继续使用。' }
 }
 watch([versions, activeId, criteria], persist, { deep: true })
-function selectVersion(version) { showPreview(); activeId.value = version.id; if (version.criteria) criteria.value = version.criteria; frameKey.value++; }
+const drafts = new Map()
+function selectVersion(version) {
+  const previous = current.value.conversation || current.value.id
+  const next = version.conversation || version.id
+  if (previous !== next && !busy.value) {
+    drafts.set(previous, prompt.value)
+    prompt.value = drafts.get(next) || ''
+    error.value = ''
+  }
+  showPreview()
+  activeId.value = version.id
+  const selected = versions.value.find(v => v.id === version.id) || version
+  if (selected.criteria) criteria.value = selected.criteria
+  frameKey.value++
+}
 const promptInput = ref(null)
 async function improve(version) {
   if (busy.value) return
@@ -231,6 +284,14 @@ onUnmounted(() => {
 
 <template>
   <main class="app-shell" data-testid="builder-workspace">
+    <dialog ref="nameDialog" class="rename-dialog" @cancel="savingName && $event.preventDefault()">
+      <form @submit.prevent="saveName">
+        <label>重命名会话<input v-model="draftName" maxlength="120" placeholder="留空使用首条需求" autofocus /></label>
+        <p v-if="renameError">{{ renameError }}</p>
+        <el-button :disabled="savingName" @click="nameDialog.close()">取消</el-button>
+        <el-button native-type="submit" type="primary" :loading="savingName">保存</el-button>
+      </form>
+    </dialog>
     <header class="topbar">
       <div class="brand"><span class="brand-mark"><el-icon><MagicStick /></el-icon></span><span class="brand-name">atoms<span class="brand-dot">.</span></span><span class="brand-divider"></span><span class="workspace-label">Builder workspace</span></div>
       <div class="top-actions"><el-tag class="private-tag" effect="plain" round>免登录体验</el-tag><div class="quota-pill" data-testid="quota-indicator"><span class="status-dot" :class="{ online: quota.online }"></span><span>{{ quota.online ? `剩余 ${quota.remaining}/${quota.limit} 次生成` : '示例模式' }}</span></div><el-button class="icon-button" circle aria-label="设置"><el-icon><Setting /></el-icon></el-button><el-avatar :size="32" class="user-avatar">B</el-avatar></div>
@@ -249,41 +310,53 @@ onUnmounted(() => {
         <p v-if="syncWarning">{{ syncWarning }}</p>
         <div v-if="historyTab === 'sessions'" class="threads">
           <p v-if="!sessions.length">完成生成后，会话会显示在这里。旧版作品请查看「版本」。</p>
-          <details v-for="group in sessions" :key="group[0].conversation" :open="group[0].conversation === current.conversation">
-            <summary>{{ group[0].title }} · {{ group.length }} 轮</summary>
-            <article v-for="turn in group" :key="turn.id">
-              <b>你</b> {{ turn.prompt }}<p>AI · {{ turn.reply }}</p>
-              <el-button text type="primary" :disabled="busy" @click="improve(turn)">从这轮继续</el-button>
-              <el-button text @click="downloadProject(turn)">源码 ZIP</el-button>
-            </article>
-          </details>
+          <template v-for="(group, i) in sessions" :key="group[0].conversation">
+            <h4 v-if="!i || dayLabel(group.at(-1)) !== dayLabel(sessions[i-1].at(-1))">{{ dayLabel(group.at(-1)) }}</h4>
+            <div class="session-row" :class="{ chosen: group[0].conversation === current.conversation }">
+              <button :disabled="busy" :title="fullName(group[0])" @click="improve(group.at(-1))">{{ shortName(group[0]) }}</button>
+              <small>{{ group.length }} 轮</small>
+              <el-button text title="重命名" aria-label="重命名" @click="editName(group[0])">···</el-button>
+            </div>
+          </template>
         </div>
         <div v-else class="history-list"><div v-for="version in versions" :key="version.id" class="history-item" :class="{ active: activeId === version.id }" ><button class="version-select" :disabled="busy" @click="selectVersion(version)"><span class="history-indicator"></span><span class="history-copy"><strong>{{ version.title }}</strong><small>{{ version.sample ? '示例版本' : formatTime(version.createdAt) }}</small><small v-if="version.parentTitle" class="source-title">基于 {{ version.parentTitle }}</small></span></button>
           <el-button text type="primary" :disabled="busy" @click="improve(version)">继续优化</el-button>
           <el-button :disabled="busy" v-if="!version.sample" text class="restore-button" @click.stop="restoreVersion(version)">恢复</el-button></div></div></section>
       <section v-show="!collapsed && !historyOpen" class="chat-column">
-        <div class="panel-heading"><div><div class="eyebrow">YOUR CREATIVE SPACE</div><h1>把想法变成应用</h1><p>描述你想做什么，AI 会为你搭建一个可交互的网页。</p></div><el-button text :disabled="busy" @click="newSession">新会话</el-button><el-button text class="more-button" @click="collapsed = true">收起</el-button></div>
-        <div class="chat-content">
-          <div v-if="messages.length" class="threads">
-            <details open><summary>当前会话 · {{ messages.length }} 轮</summary>
-              <article v-for="turn in messages" :key="turn.id"><b>你</b> {{ turn.prompt }}<p>AI · {{ turn.reply }}</p></article>
-            </details>
+        <div class="panel-heading"><div v-if="messages.length" class="chat-heading">
+          <button :title="fullName(messages[0])" @click="editName(messages[0])">{{ shortName(messages[0]) }} ✎</button>
+        </div><div v-else><div class="eyebrow">YOUR CREATIVE SPACE</div><h1>把想法变成应用</h1><p>描述你想做什么，AI 会为你搭建一个可交互的网页。</p></div><el-button text :disabled="busy" @click="newSession">新会话</el-button><el-button text class="more-button" @click="collapsed = true">收起</el-button></div>
+        <div class="chat-content" :class="{ chatting: messages.length }">
+          <div v-if="messages.length" ref="chatLog" class="chat-log" role="log" aria-label="历史对话">
+            <article v-for="(turn, index) in messages" :key="turn.id">
+              <p class="user-message">{{ turn.prompt }}</p>
+              <p class="ai-message"><b>AI</b> {{ turn.reply }}</p>
+              <div class="app-card" :class="{ chosen: (current.remoteId || activeId) === turn.id }">
+                <button :disabled="busy" @click="selectVersion(turn)">
+                  <strong>{{ turn.title }}</strong> · V{{ index + 1 }}
+                  <small v-if="turn.parentId">基于 V{{ versionNumber(turn.parentId) }}</small>
+                </button>
+                <div><el-button text :disabled="busy" @click="selectVersion(turn)">查看预览</el-button>
+                  <el-button text type="primary" :disabled="busy" @click="improve(turn)">继续优化</el-button>
+                  <el-button text @click="downloadProject(turn)">下载 ZIP</el-button></div>
+              </div>
+            </article>
           </div>
           <div v-else class="welcome-card"><div class="welcome-icon"><el-icon><MagicStick /></el-icon></div><div><strong>你好，Builder</strong><p>从一个小想法开始，看看它如何变成真实的产品。</p></div></div>
           <div v-if="!current.sample" class="edit-source">
             <span>基于「{{ current.title }}」生成新版本</span>
-            <el-button text type="primary" :disabled="busy" @click="showPanel(true)">切换版本</el-button>
+            <el-button text type="primary" :disabled="busy" @click="historyTab = 'versions'; showPanel(true)">切换版本</el-button>
           </div>
           <div class="prompt-label"><span>{{ current.sample ? '描述你的应用' : '希望如何优化？' }}</span><span class="char-count">{{ prompt.length }} / 3000</span></div>
-          <el-input ref="promptInput" v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="5" maxlength="3000" resize="none" :placeholder="current.sample ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
+          <el-input ref="promptInput" v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="messages.length ? 2 : 5" maxlength="3000" resize="none" :placeholder="current.sample ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
           <div class="prompt-tools"><span class="hint"><el-icon><CircleCheck /></el-icon> 清晰描述，效果更好</span><el-button v-if="busy" class="send-button stop-button" @click="stop">停止生成</el-button><el-button v-else type="primary" class="send-button" :disabled="!prompt.trim() || !quota.remaining" @click="generate"><el-icon><MagicStick /></el-icon> 开始生成</el-button></div>
           <div v-if="busy" class="generating-status"><span class="loading-orb"></span><span>{{ stage || '正在构建你的应用…' }}</span></div>
           <el-alert v-if="error" :title="error" type="warning" :closable="true" show-icon class="error-alert" @close="error = ''" />
-          <div class="suggestion-title">灵感起点 <span>点击体验示例，免费且无需 API</span></div>
-          <button class="suggestion-card" @click="prompt = '帮我设计一个清爽好用的个人任务管理应用，可以添加任务、完成任务并按状态查看。'">
+          <div v-if="!messages.length" class="suggestion-title">灵感起点 <span>点击体验示例，免费且无需 API</span></div>
+          <button v-if="!messages.length" class="suggestion-card" @click="prompt = '帮我设计一个清爽好用的个人任务管理应用，可以添加任务、完成任务并按状态查看。'">
             <span class="suggestion-icon"><el-icon><CircleCheck /></el-icon></span><span class="suggestion-copy"><strong>个人任务管理器</strong><small>添加任务 · 状态追踪 · 简洁清爽</small></span><el-icon class="suggestion-arrow"><ArrowUp /></el-icon>
           </button>
-          <div class="privacy-note"><el-icon><Setting /></el-icon> 成功生成的会话与源码存入数据库，通过此浏览器访问 · 全局 20 次，每 IP 每小时 3 次 · 单次最多 6,000 tokens</div>
+          <div v-if="!messages.length" class="privacy-note"><el-icon><Setting /></el-icon> 成功生成的会话与源码存入数据库，通过此浏览器访问 · 全局 20 次，每 IP 每小时 3 次 · 单次最多 6,000 tokens</div>
         </div>
       </section>
 

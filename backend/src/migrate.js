@@ -8,5 +8,6 @@ try {
   const sql = await readFile(fileURLToPath(new URL('../migrations/001_quota.sql', import.meta.url)), 'utf8')
   await pool.query(sql)
   await pool.query(await readFile(new URL('../migrations/002_history.sql', import.meta.url), 'utf8'))
+  await pool.query('ALTER TABLE app_turns ADD COLUMN IF NOT EXISTS conversation_name text')
   console.log('Database migrations completed')
 } finally { await pool.end() }
