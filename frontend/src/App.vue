@@ -44,6 +44,9 @@ function exitPreview(event) {
 onMounted(() => window.addEventListener('keydown', exitPreview))
 onUnmounted(() => window.removeEventListener('keydown', exitPreview))
 let activeRequest = null
+const pausing = ref(false)
+const saving = ref(false)
+const pauseNotice = ref('')
 let quotaSequence = 0
 const error = ref('')
 const sampleHtml = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>轻量任务板</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#172033;font:15px Inter,system-ui,sans-serif}.wrap{max-width:720px;margin:60px auto;padding:28px;background:white;border:1px solid #e7ebf2;border-radius:20px;box-shadow:0 20px 70px #25345b12}h1{margin:0 0 8px;font-size:28px}.muted{color:#7e889b}.row{display:flex;gap:10px;margin:24px 0}input{flex:1;min-width:0;padding:13px;border:1px solid #dce2ec;border-radius:10px;font-size:15px}button{border:0;border-radius:10px;padding:12px 17px;background:#635bff;color:white;font-weight:650;cursor:pointer}ul{list-style:none;padding:0;margin:0}li{display:flex;align-items:center;gap:12px;padding:14px 4px;border-bottom:1px solid #edf0f5}.check{width:20px;height:20px;accent-color:#635bff}.done{text-decoration:line-through;color:#929bad}.tag{margin-left:auto;color:#635bff;background:#f0efff;padding:5px 9px;border-radius:99px;font-size:12px}</style><main class="wrap"><h1>轻量任务板</h1><div class="muted">把脑海里的事，整理成今天可以完成的下一步。</div><div class="row" id="form"><input id="task" placeholder="添加一项任务…" autocomplete="off"><button type="button" id="add">添加任务</button></div><ul id="list"><li><input class="check" type="checkbox"><span>梳理本周最重要的三件事</span><span class="tag">今天</span></li><li><input class="check" type="checkbox"><span>为项目准备一个可点击的原型</span><span class="tag">进行中</span></li></ul><p class="muted" id="count">2 项待办 · 点击复选框完成</p></main><script>const f=document.querySelector('#add'),i=document.querySelector('#task'),l=document.querySelector('#list');function bind(){document.querySelectorAll('.check').forEach(c=>c.onchange=()=>{c.nextElementSibling.classList.toggle('done',c.checked);document.querySelector('#count').textContent='任务已更新 · 点击复选框切换状态'})}f.onclick=()=>{if(!i.value.trim())return;const li=document.createElement('li');li.innerHTML='<input class="check" type="checkbox"><span></span><span class="tag">新任务</span>';li.querySelector('span').textContent=i.value.trim();l.prepend(li);i.value='';bind()};bind()<\/script></html>`
@@ -222,6 +225,7 @@ const sourceLabel = computed(() => {
   return '本地版 · ' + formatTime(item.createdAt)
 })
 function selectVersion(version) {
+  pauseNotice.value = ''
   optimizing.value = !version.blank
   const previous = current.value.id
   const next = version.id
@@ -278,6 +282,7 @@ async function generate() {
   const useSource = !source.blank && (!source.sample || optimizing.value)
   const previousCriteria = criteria.value.map(c => c.text)
   const request = new AbortController()
+  pauseNotice.value = ''
   activeRequest = request
   const isCurrent = () => activeRequest === request && !request.signal.aborted
   let pendingCriteria
@@ -301,7 +306,15 @@ async function generate() {
     }
     await consumeSseStream(response.body, (type, data) => {
       if (!isCurrent() || html || failure) return
-      if (type === 'status') stage.value = data.stage || '正在生成…'
+      if (type === 'paused') { acknowledgePause(request); return }
+      if (type === 'status') {
+        saving.value = Boolean(data.saving)
+        stage.value = data.stage || '正在生成…'
+        if (data.requestId) {
+          request.id = data.requestId
+          if (pausing.value) sendPause(request)
+        }
+      }
       // Deltas are fragments of provider JSON, never a preview document.
       if (type === 'criteria' && Array.isArray(data.items)) {
         pendingCriteria = data.items.map(text => ({ text, checked: false }))
@@ -332,15 +345,43 @@ async function generate() {
 }
 function finishRequest() {
   activeRequest = null
+  pausing.value = false
+  saving.value = false
   busy.value = false
   stage.value = ''
   refreshQuota()
 }
-function stop() {
-  const request = activeRequest
-  if (!request) return
+function acknowledgePause(request) {
+  if (activeRequest !== request || saving.value) return
+  pauseNotice.value = '已暂停，未保存本次修改。可编辑要求后重新生成。'
   finishRequest()
   request.abort()
+}
+async function sendPause(request) {
+  try {
+    const response = await fetch(import.meta.env.VITE_API_BASE_URL + '/api/generate/pause', {
+      method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: request.id }), signal: AbortSignal.timeout(10000)
+    })
+    const data = await response.json()
+    if (activeRequest !== request) return
+    if (data.state === 'paused') return acknowledgePause(request)
+    if (data.state === 'saving' || data.state === 'finished') {
+      saving.value = true
+      stage.value = '正在接收最终结果…'
+      return
+    }
+    throw new Error()
+  } catch {
+    if (activeRequest !== request || saving.value) return
+    pausing.value = false
+    stage.value = '暂停未确认，仍在等待生成结果，可重试。'
+  }
+}
+function pause() {
+  if (!activeRequest || saving.value || pausing.value) return
+  pausing.value = true
+  if (activeRequest.id) sendPause(activeRequest)
 }
 function copyPrompt(text) { navigator.clipboard?.writeText(text) }
 function formatTime(value) { return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(new Date(value)) }
@@ -423,8 +464,9 @@ onUnmounted(() => {
           <div v-for="(item,i) in queued" :key="i" class="pending-item"><span>{{ i+1 }}. {{ item }}</span><button :disabled="busy" @click="queued.splice(i,1)">移除</button></div>
           <div class="prompt-label"><span>{{ (current.sample && !optimizing) || current.blank ? '描述你的应用' : '希望如何优化？' }}</span><span class="char-count">{{ combined.length }} / 3000</span></div>
           <el-input ref="promptInput" :disabled="busy" v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="messages.length ? 2 : 5" maxlength="3000" resize="none" :placeholder="(current.sample && !optimizing) || current.blank ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
-          <div class="prompt-tools"><el-button text :disabled="busy || !prompt.trim() || combined.length > 3000" @click="appendRequirement">＋ 追加要求</el-button><el-button v-if="busy" class="send-button stop-button" @click="stop">停止生成</el-button><el-button v-else type="primary" class="send-button" :disabled="!combined || combined.length > 3000 || !quota.remaining" @click="generate"><el-icon><MagicStick /></el-icon> {{ queued.length ? '合并生成 · 1 次' : optimizing ? '生成新版本' : '开始生成' }}</el-button></div>
+          <div class="prompt-tools"><el-button text :disabled="busy || !prompt.trim() || combined.length > 3000" @click="appendRequirement">＋ 追加要求</el-button><el-button v-if="busy" class="send-button stop-button" :disabled="pausing || saving" @click="pause">{{ saving ? '保存中' : pausing ? '暂停中…' : '暂停' }}</el-button><el-button v-else type="primary" class="send-button" :disabled="!combined || combined.length > 3000 || !quota.remaining" @click="generate"><el-icon><MagicStick /></el-icon> {{ queued.length ? '合并生成 · 1 次' : optimizing ? '生成新版本' : '开始生成' }}</el-button></div>
           <small class="batch-note">{{ combined.length > 3000 ? '合计超过 3000 字，请精简后再生成' : '可连续追加，点击生成才调用一次模型。' }}</small>
+          <p v-if="pauseNotice" role="status" class="batch-note">{{ pauseNotice }}</p>
           <div v-if="busy" class="generating-status"><span class="loading-orb"></span><span>{{ stage || '正在构建你的应用…' }}</span></div>
           <el-alert v-if="error" :title="error" type="warning" :closable="true" show-icon class="error-alert" @close="error = ''" />
           <div v-if="current.sample && !optimizing" class="suggestion-title">灵感起点 <span>点击体验示例，免费且无需 API</span></div>

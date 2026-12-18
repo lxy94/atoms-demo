@@ -1,4 +1,5 @@
 import { owner, history, context, saveTurn } from './history.js'
+import { randomUUID } from 'node:crypto'
 import http from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { Pool } from 'pg'
@@ -18,6 +19,7 @@ async function readJson(req) {
 
 export function createServer({ env = process.env, pool = new Pool({ connectionString: env.DATABASE_URL, ssl: env.DATABASE_URL?.includes('render.com') ? { rejectUnauthorized: false } : undefined }), fetchImpl = fetch, generate = generateWithDeepSeek } = {}) {
   const origins = (env.FRONTEND_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173').split(',').map(x => x.trim()).filter(Boolean)
+  const jobs = new Map()
   return http.createServer(async (req, res) => {
     const origin = req.headers.origin
     if (origin && origins.includes(origin)) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS') }
@@ -28,6 +30,18 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
       catch { return json(res, 503, { ok: false, message: 'Quota database unavailable' }) }
     }
     const key = owner(req)
+    if (req.method === 'POST' && path === '/api/generate/pause') {
+      if (!key) return json(res, 401, {})
+      let input
+      try { input = await readJson(req) } catch { return json(res, 400, {}) }
+      const job = jobs.get(key + '/' + input?.requestId)
+      if (!job) return json(res, 404, { state: 'finished' })
+      if (job.state === 'running') {
+        job.state = 'paused'
+        job.controller.abort()
+      }
+      return json(res, 200, { state: job.state })
+    }
     if (req.method === 'GET' && path === '/api/history') {
       if (!key) return json(res, 401, { message: '缺少工作区凭证' })
       try { return json(res, 200, await history(pool, key)) }
@@ -92,20 +106,35 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
     catch { return json(res, 503, { code: 'quota_unavailable', message: 'Generation quota service is temporarily unavailable.' }) }
     if (!reservation.ok) return json(res, 429, { code: reservation.reason === 'global' ? 'quota_exhausted' : 'ip_rate_limited', message: reservation.reason === 'global' ? 'Demo generation limit has been reached.' : 'Please wait before trying again.', remaining: reservation.remaining })
 
+    if (res.destroyed) return
     const controller = new AbortController()
-    res.on('close', () => { if (!res.writableEnded) controller.abort() })
+    const job = { controller, state: 'running' }
+    const jobId = key && key + '/' + randomUUID()
+    if (jobId) jobs.set(jobId, job)
+    res.on('close', () => {
+      if (!res.writableEnded && job.state === 'running') controller.abort()
+    })
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' })
     const send = (event, data) => { if (!res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`) }
-    send('status', { stage: 'DeepSeek 正在生成页面与验收清单…' })
+    controller.signal.addEventListener('abort', () => {
+      if (job.state === 'paused') send('paused', {})
+    }, { once: true })
+    send('status', { requestId: jobId?.split('/')[1], stage: 'DeepSeek 正在生成页面与验收清单…' })
     try {
-      const result = await generate({ prompt: body.prompt.trim(), thread, currentHtml: parent?.html || body.currentHtml || '', previousCriteria: body.previousCriteria || [], apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || 'deepseek-chat', fetchImpl, signal: controller.signal, onEvent: (type, data) => { if (type === 'model_delta') send('delta', data) } })
+      const result = await generate({ prompt: body.prompt.trim(), thread, currentHtml: parent?.html || body.currentHtml || '', previousCriteria: body.previousCriteria || [], apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || 'deepseek-chat', fetchImpl, signal: controller.signal, onEvent: (type, data) => { if (!controller.signal.aborted && type === 'model_delta') send('delta', data) } })
       if (controller.signal.aborted) return
+      // Claim the result synchronously before awaiting the database.
+      job.state = 'saving'
+      send('status', { stage: '模型已返回，正在保存版本…', saving: true })
       const version = key ? await saveTurn(pool, key, parent, body.prompt.trim(), result, body.sessionId) : undefined
       send('criteria', { items: result.criteria })
       send('done', { version, html: result.html, remaining: reservation.remaining })
     } catch (e) {
       if (!controller.signal.aborted) send('error', { code: 'generation_failed', message: '生成或保存版本失败，请稍后重试。' })
-    } finally { if (!res.destroyed) res.end() }
+    } finally {
+      if (jobId) jobs.delete(jobId)
+      if (!res.destroyed) res.end()
+    }
   })
 }
 
