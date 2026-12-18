@@ -13,8 +13,36 @@ const stage = ref('')
 const streamHtml = ref('')
 const frameKey = ref(0)
 const activeTab = ref('preview')
-const criteriaOpen = ref(true)
-const historyOpen = ref(true)
+const criteriaOpen = ref(false)
+const historyOpen = ref(false)
+const collapsed = ref(false)
+const expanded = ref(false)
+const previewScale = ref(1)
+const vFitPreview = {
+  mounted(el) {
+    if (!window.ResizeObserver) return
+    el.observer = new ResizeObserver(([entry]) => {
+      const height = entry.contentRect.height
+      previewScale.value = Math.min(1, Math.max(0.65, height / 680))
+    })
+    el.observer.observe(el)
+  },
+  unmounted(el) { el.observer?.disconnect() }
+}
+const previewPanel = ref(null)
+function showPanel(history) {
+  collapsed.value = false
+  historyOpen.value = history
+}
+function showPreview() {
+  activeTab.value = 'preview'
+  if (window.innerWidth <= 800) previewPanel.value?.scrollIntoView()
+}
+function exitPreview(event) {
+  if (event.key === 'Escape') expanded.value = false
+}
+onMounted(() => window.addEventListener('keydown', exitPreview))
+onUnmounted(() => window.removeEventListener('keydown', exitPreview))
 const controller = ref(null)
 let pendingCriteria = null
 const error = ref('')
@@ -43,10 +71,10 @@ function persist() {
   try { store.save({ versions: versions.value, activeId: activeId.value, criteria: criteria.value }) } catch { error.value = '浏览器存储空间不足，当前会话仍可继续使用。' }
 }
 watch([versions, activeId, criteria], persist, { deep: true })
-function selectVersion(version) { activeId.value = version.id; if (version.criteria) criteria.value = version.criteria; frameKey.value++; }
+function selectVersion(version) { showPreview(); activeId.value = version.id; if (version.criteria) criteria.value = version.criteria; frameKey.value++; }
 function restoreVersion(version) {
   const restored = { ...version, id: crypto.randomUUID(), title: `${version.title} · 恢复`, createdAt: new Date().toISOString() }
-  versions.value.unshift(restored); versions.value = versions.value.slice(0, 10); activeId.value = restored.id; frameKey.value++
+  versions.value.unshift(restored); versions.value = versions.value.slice(0, 10); selectVersion(restored)
 }
 async function refreshQuota() {
   const origin = import.meta.env.VITE_API_BASE_URL
@@ -74,7 +102,7 @@ function handleEvent(type, data) {
     const nextCriteria = pendingCriteria || criteria.value
     const version = { id: crypto.randomUUID(), title: prompt.value.trim().slice(0, 34), prompt: prompt.value.trim(), html: data.html, criteria: nextCriteria, createdAt: new Date().toISOString() }
     criteria.value = nextCriteria
-    versions.value.unshift(version); versions.value = versions.value.slice(0, 10); activeId.value = version.id; frameKey.value++; prompt.value = ''
+    versions.value.unshift(version); versions.value = versions.value.slice(0, 10); activeId.value = version.id; frameKey.value++; prompt.value = ''; showPreview()
   }
   if (type === 'error') error.value = data.message || '生成失败。'
 }
@@ -94,12 +122,13 @@ onUnmounted(() => { clearInterval(quotaTimer); stop() })
       <div class="top-actions"><el-tag class="private-tag" effect="plain" round>免登录体验</el-tag><div class="quota-pill" data-testid="quota-indicator"><span class="status-dot" :class="{ online: quota.online }"></span><span>{{ quota.online ? `剩余 ${quota.remaining}/${quota.limit} 次生成` : '示例模式' }}</span></div><el-button class="icon-button" circle aria-label="设置"><el-icon><Setting /></el-icon></el-button><el-avatar :size="32" class="user-avatar">B</el-avatar></div>
     </header>
 
-    <section class="workspace">
+    <section class="workspace" :class="{ collapsed, expanded }">
       <aside class="left-rail">
-        <button class="rail-item active" aria-label="工作区"><el-icon><Monitor /></el-icon></button><button class="rail-item" aria-label="历史"><el-icon><Clock /></el-icon></button><div class="rail-spacer"></div><button class="rail-item" aria-label="文件"><el-icon><Files /></el-icon></button>
+        <button class="rail-item" :class="{ active: !collapsed && !historyOpen }" @click="showPanel(false)" aria-label="工作区"><el-icon><Monitor /></el-icon></button><button class="rail-item" aria-label="历史" title="版本历史" :class="{ active: !collapsed && historyOpen }" @click="showPanel(true)"><el-icon><Clock /></el-icon></button><div class="rail-spacer"></div><button class="rail-item" aria-label="查看代码" @click="activeTab = 'code'; previewPanel?.scrollIntoView()"><el-icon><Files /></el-icon></button>
       </aside>
-      <section class="chat-column">
-        <div class="panel-heading"><div><div class="eyebrow">YOUR CREATIVE SPACE</div><h1>把想法变成应用</h1><p>描述你想做什么，AI 会为你搭建一个可交互的网页。</p></div><el-button text class="more-button">···</el-button></div>
+      <section v-show="!collapsed && historyOpen" class="chat-column history-panel"><div class="history-heading"><strong>版本历史 · {{ versions.length }}</strong><el-button text @click="showPanel(false)">返回工作区</el-button></div><div class="history-list"><div v-for="version in versions" :key="version.id" class="history-item" :class="{ active: activeId === version.id }" ><button class="version-select" :disabled="busy" @click="selectVersion(version)"><span class="history-indicator"></span><span class="history-copy"><strong>{{ version.title }}</strong><small>{{ version.sample ? '示例版本' : formatTime(version.createdAt) }}</small></span></button><el-button :disabled="busy" v-if="!version.sample" text class="restore-button" @click.stop="restoreVersion(version)">恢复</el-button></div></div></section>
+      <section v-show="!collapsed && !historyOpen" class="chat-column">
+        <div class="panel-heading"><div><div class="eyebrow">YOUR CREATIVE SPACE</div><h1>把想法变成应用</h1><p>描述你想做什么，AI 会为你搭建一个可交互的网页。</p></div><el-button text class="more-button" @click="collapsed = true">收起</el-button></div>
         <div class="chat-content">
           <div class="welcome-card"><div class="welcome-icon"><el-icon><MagicStick /></el-icon></div><div><strong>你好，Builder</strong><p>从一个小想法开始，看看它如何变成真实的产品。</p></div></div>
           <div class="prompt-label"><span>描述你的应用</span><span class="char-count">{{ prompt.length }} / 3000</span></div>
@@ -115,16 +144,16 @@ onUnmounted(() => { clearInterval(quotaTimer); stop() })
         </div>
       </section>
 
-      <section class="preview-column" data-testid="preview-panel">
-        <div class="preview-toolbar"><div class="preview-tabs"><button :class="{ selected: activeTab === 'preview' }" @click="activeTab = 'preview'"><el-icon><VideoPlay /></el-icon> 预览</button><button :class="{ selected: activeTab === 'code' }" @click="activeTab = 'code'"><el-icon><Document /></el-icon> 代码</button></div><div class="preview-actions"><span class="live-label"><i></i> LIVE PREVIEW</span><el-button text class="toolbar-button" @click="frameKey++"><el-icon><Refresh /></el-icon></el-button><el-button text class="toolbar-button" @click="downloadHtml"><el-icon><Download /></el-icon></el-button></div></div>
+      <section ref="previewPanel" class="preview-column" data-testid="preview-panel">
+        <div class="preview-toolbar"><div class="preview-tabs"><button :class="{ selected: activeTab === 'preview' }" @click="activeTab = 'preview'"><el-icon><VideoPlay /></el-icon> 预览</button><button :class="{ selected: activeTab === 'code' }" @click="activeTab = 'code'"><el-icon><Document /></el-icon> 代码</button></div><div class="preview-actions"><el-button v-if="collapsed && !expanded" text @click="collapsed = false">展开</el-button><el-button text @click="expanded = !expanded">{{ expanded ? '退出全屏' : '全屏' }}</el-button><span class="live-label"><i></i> LIVE PREVIEW</span><el-button text class="toolbar-button" @click="frameKey++"><el-icon><Refresh /></el-icon></el-button><el-button text class="toolbar-button" @click="downloadHtml"><el-icon><Download /></el-icon></el-button></div></div>
         <div class="canvas-wrap">
           <div class="browser-bar"><div class="traffic-lights"><i></i><i></i><i></i></div><div class="address-bar"><el-icon><Monitor /></el-icon><span>preview.atoms.dev</span></div><div class="browser-spacer"></div></div>
-          <div v-if="activeTab === 'preview'" class="iframe-wrap"><iframe :key="frameKey" class="app-frame" :srcdoc="previewHtml" sandbox="allow-scripts" title="生成应用预览" /></div>
+          <div v-if="activeTab === 'preview'" v-fit-preview class="iframe-wrap"><iframe :style="{ zoom: previewScale, width: (100 / previewScale) + '%', height: (100 / previewScale) + '%' }" :key="frameKey" class="app-frame" :srcdoc="previewHtml" sandbox="allow-scripts" title="生成应用预览" /></div>
           <pre v-else class="code-view">{{ currentHtml }}</pre>
         </div>
         <div class="preview-footer"><div class="preview-title"><span class="app-icon"><el-icon><Monitor /></el-icon></span><div><strong>{{ current?.title || '轻量任务板' }}</strong><small>{{ current?.sample ? '示例应用 · 可交互' : 'AI 生成 · 本地保存' }}</small></div></div><div class="preview-footer-actions"><span class="viewport-label"><el-icon><Monitor /></el-icon> Desktop</span><el-button text class="toolbar-button" @click="copyPrompt(current?.prompt || '')"><el-icon><CopyDocument /></el-icon></el-button></div></div>
-        <section class="criteria-section"><div class="criteria-head"><div><strong>验收清单</strong><span class="criteria-count">{{ completed }}/{{ criteria.length }} 完成</span></div><el-button text class="collapse-button" @click="criteriaOpen = !criteriaOpen"><el-icon><component :is="criteriaOpen ? ArrowDown : ArrowUp" /></el-icon></el-button></div><div v-if="criteriaOpen" class="criteria-list"><label v-for="(item, i) in criteria" :key="i" class="criteria-item"><el-checkbox v-model="item.checked" /><span :class="{ checked: item.checked }">{{ item.text }}</span></label></div></section>
-        <section class="history-section"><div class="history-heading"><div><strong>版本历史</strong><span class="criteria-count">{{ versions.length }} 个版本</span></div><el-button text class="collapse-button" @click="historyOpen = !historyOpen"><el-icon><component :is="historyOpen ? ArrowDown : ArrowUp" /></el-icon></el-button></div><div v-if="historyOpen" class="history-list"><button v-for="version in versions" :key="version.id" class="history-item" :class="{ active: activeId === version.id }" @click="selectVersion(version)"><span class="history-indicator"></span><span class="history-copy"><strong>{{ version.title }}</strong><small>{{ version.sample ? '示例版本' : formatTime(version.createdAt) }}</small></span><el-button v-if="!version.sample" text class="restore-button" @click.stop="restoreVersion(version)">恢复</el-button></button></div></section>
+        <section class="criteria-section"><div class="criteria-head" @click="criteriaOpen = !criteriaOpen"><div><strong>验收清单</strong><span class="criteria-count">{{ completed }}/{{ criteria.length }} 完成</span></div><el-button text class="collapse-button" aria-label="切换验收清单" :aria-expanded="criteriaOpen"><el-icon><component :is="criteriaOpen ? ArrowUp : ArrowDown" /></el-icon></el-button></div><div v-if="criteriaOpen" class="criteria-list"><label v-for="(item, i) in criteria" :key="i" class="criteria-item"><el-checkbox v-model="item.checked" /><span :class="{ checked: item.checked }">{{ item.text }}</span></label></div></section>
+        
       </section>
     </section>
     <footer class="statusbar"><span><i class="status-dot online"></i> All systems operational</span><span>Made for builders <b>✳</b></span><span>Vue · Vite · DeepSeek</span></footer>
