@@ -19,12 +19,56 @@ function crc32(bytes) {
   }
   return ~crc
 }
-export function downloadProject(version) {
+function manifest(name, command, dependencies = {}) {
+  return JSON.stringify({ name, private: true, type: 'module', devDependencies: dependencies, scripts: { start: command, dev: command } }, null, 2)
+}
+
+export function projectFiles(version) {
   const files = {
-    'frontend/index.html': version.html,
-    'backend/server.mjs': version.service || service,
-    'README.txt': 'Node.js 22 · 在解压目录执行 node backend/server.mjs，访问 http://127.0.0.1:3000 。后端提供静态页面和 /health。\n版本 ' + version.id
+    'package.json': manifest('generated-project', 'node backend/server.mjs'),
+    'frontend/package.json': manifest('generated-frontend', 'vite --host 127.0.0.1', { vite: '^7.2.2' }),
+    'backend/package.json': manifest('generated-backend', 'node server.mjs'),
+    'backend/server.mjs': service,
+    'README.md': [
+      '# 本地运行', '', '使用 Node.js 22，解压后在根目录执行 npm start，无需安装依赖。',
+      '访问 http://127.0.0.1:3000，按 Ctrl+C 退出。也可以执行 node backend/server.mjs。',
+      '前端独立开发：进入 frontend，执行 npm install 和 npm run dev，使用终端显示的地址。',
+      '后端独立运行：进入 backend，执行 npm start，默认监听 3000 端口。',
+      '修改 frontend 下的文件后刷新浏览器即可。后端负责静态资源与 /health。',
+      '源版本 ' + version.id
+    ].join('\n')
   }
+  const doc = new DOMParser().parseFromString(version.html, 'text/html')
+  let styles = 0
+  let scripts = 0
+  for (const node of doc.querySelectorAll('style,script:not([src])')) {
+    if (!node.textContent.trim()) continue
+    if (node.localName === 'style') {
+      const file = 'src/style' + (++styles === 1 ? '' : styles) + '.css'
+      files['frontend/' + file] = node.textContent
+      const link = doc.createElement('link')
+      link.rel = 'stylesheet'
+      link.href = './' + file
+      if (node.media) link.media = node.media
+      if (node.id) link.id = node.id
+      node.replaceWith(link)
+    } else {
+      const type = (node.getAttribute('type') || '').trim().toLowerCase()
+      if (type && !['module','text/javascript','application/javascript'].includes(type)) continue
+      const file = 'src/app' + (++scripts === 1 ? '' : scripts) + '.js'
+      files['frontend/' + file] = node.textContent
+      node.textContent = ''
+      node.removeAttribute('async')
+      node.removeAttribute('defer')
+      node.setAttribute('src', './' + file)
+    }
+  }
+  files['frontend/index.html'] = '<!doctype html>\n' + doc.documentElement.outerHTML
+  return files
+}
+
+export function downloadProject(version) {
+  const files = projectFiles(version)
   const encoder = new TextEncoder()
   const local = [], directory = []
   let offset = 0

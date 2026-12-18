@@ -383,6 +383,10 @@ function pause() {
   pausing.value = true
   if (activeRequest.id) sendPause(activeRequest)
 }
+function focusPreview(event) {
+  if (document.activeElement?.matches('input,textarea,select,[contenteditable]')) return
+  event.target.focus({ preventScroll: true })
+}
 function copyPrompt(text) { navigator.clipboard?.writeText(text) }
 function formatTime(value) { return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(new Date(value)) }
 let quotaTimer
@@ -481,7 +485,7 @@ onUnmounted(() => {
         <div class="preview-toolbar"><div class="preview-tabs"><button :class="{ selected: activeTab === 'preview' }" @click="activeTab = 'preview'"><el-icon><VideoPlay /></el-icon> 预览</button><button :class="{ selected: activeTab === 'code' }" @click="activeTab = 'code'"><el-icon><Document /></el-icon> 代码</button></div><div class="preview-actions"><el-button v-if="collapsed && !expanded" text @click="collapsed = false">展开</el-button><el-button text @click="expanded = !expanded">{{ expanded ? '退出全屏' : '全屏' }}</el-button><span v-if="!current.blank" class="live-label"><i></i> LIVE PREVIEW</span><el-button text class="toolbar-button" :disabled="current.blank" @click="frameKey++"><el-icon><Refresh /></el-icon></el-button><el-button text class="toolbar-button" :disabled="current.blank" title="下载当前版本前后端 ZIP" @click="downloadProject(current)"><el-icon><Download /></el-icon></el-button></div></div>
         <div class="canvas-wrap" v-if="!current.blank">
           <div class="browser-bar"><div class="traffic-lights"><i></i><i></i><i></i></div><div class="address-bar"><el-icon><Monitor /></el-icon><span>preview.atoms.dev</span></div><div class="browser-spacer"></div></div>
-          <div v-if="activeTab === 'preview'" v-fit-preview class="iframe-wrap"><iframe :style="{ zoom: previewScale, width: (100 / previewScale) + '%', height: (100 / previewScale) + '%' }" :key="frameKey" class="app-frame" :srcdoc="previewHtml" sandbox="allow-scripts" title="生成应用预览" /></div>
+          <div v-if="activeTab === 'preview'" v-fit-preview class="iframe-wrap"><iframe tabindex="0" @load="focusPreview" :style="{ zoom: previewScale, width: (100 / previewScale) + '%', height: (100 / previewScale) + '%' }" :key="frameKey" class="app-frame" :srcdoc="previewHtml" sandbox="allow-scripts" title="生成应用预览" /></div>
           <pre v-else class="code-view">{{ currentHtml }}</pre>
         </div>
         <div v-else class="empty-canvas" aria-label="空白预览"></div><div v-if="!current.blank" class="preview-footer"><div class="preview-title"><span class="app-icon"><el-icon><Monitor /></el-icon></span><div><strong>{{ current?.title || '轻量任务板' }}</strong><small>{{ current?.sample ? '示例应用 · 可交互' : 'AI 生成 · 版本快照' }}</small></div></div><div class="preview-footer-actions"><span class="viewport-label"><el-icon><Monitor /></el-icon> Desktop</span><el-button text class="toolbar-button" @click="copyPrompt(current?.prompt || '')"><el-icon><CopyDocument /></el-icon></el-button></div></div>
