@@ -10,7 +10,6 @@ const quota = ref({ remaining: 20, limit: 20, online: false })
 const prompt = ref('')
 const busy = ref(false)
 const stage = ref('')
-const streamHtml = ref('')
 const frameKey = ref(0)
 const activeTab = ref('preview')
 const criteriaOpen = ref(false)
@@ -43,8 +42,8 @@ function exitPreview(event) {
 }
 onMounted(() => window.addEventListener('keydown', exitPreview))
 onUnmounted(() => window.removeEventListener('keydown', exitPreview))
-const controller = ref(null)
-let pendingCriteria = null
+let activeRequest = null
+let quotaSequence = 0
 const error = ref('')
 const sampleHtml = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>轻量任务板</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#172033;font:15px Inter,system-ui,sans-serif}.wrap{max-width:720px;margin:60px auto;padding:28px;background:white;border:1px solid #e7ebf2;border-radius:20px;box-shadow:0 20px 70px #25345b12}h1{margin:0 0 8px;font-size:28px}.muted{color:#7e889b}.row{display:flex;gap:10px;margin:24px 0}input{flex:1;min-width:0;padding:13px;border:1px solid #dce2ec;border-radius:10px;font-size:15px}button{border:0;border-radius:10px;padding:12px 17px;background:#635bff;color:white;font-weight:650;cursor:pointer}ul{list-style:none;padding:0;margin:0}li{display:flex;align-items:center;gap:12px;padding:14px 4px;border-bottom:1px solid #edf0f5}.check{width:20px;height:20px;accent-color:#635bff}.done{text-decoration:line-through;color:#929bad}.tag{margin-left:auto;color:#635bff;background:#f0efff;padding:5px 9px;border-radius:99px;font-size:12px}</style><main class="wrap"><h1>轻量任务板</h1><div class="muted">把脑海里的事，整理成今天可以完成的下一步。</div><div class="row" id="form"><input id="task" placeholder="添加一项任务…" autocomplete="off"><button type="button" id="add">添加任务</button></div><ul id="list"><li><input class="check" type="checkbox"><span>梳理本周最重要的三件事</span><span class="tag">今天</span></li><li><input class="check" type="checkbox"><span>为项目准备一个可点击的原型</span><span class="tag">进行中</span></li></ul><p class="muted" id="count">2 项待办 · 点击复选框完成</p></main><script>const f=document.querySelector('#add'),i=document.querySelector('#task'),l=document.querySelector('#list');function bind(){document.querySelectorAll('.check').forEach(c=>c.onchange=()=>{c.nextElementSibling.classList.toggle('done',c.checked);document.querySelector('#count').textContent='任务已更新 · 点击复选框切换状态'})}f.onclick=()=>{if(!i.value.trim())return;const li=document.createElement('li');li.innerHTML='<input class="check" type="checkbox"><span></span><span class="tag">新任务</span>';li.querySelector('span').textContent=i.value.trim();l.prepend(li);i.value='';bind()};bind()<\/script></html>`
 const criteria = ref([
@@ -55,7 +54,7 @@ const criteria = ref([
 const versions = ref([{ id: 'sample', title: '轻量任务板', prompt: '示例应用 · 可直接体验', html: sampleHtml, criteria: criteria.value, createdAt: new Date().toISOString(), sample: true }])
 const current = computed(() => versions.value.find(v => v.id === activeId.value) || versions.value[0])
 const activeId = ref('sample')
-const currentHtml = computed(() => busy.value && streamHtml.value ? streamHtml.value : (current.value?.html || sampleHtml))
+const currentHtml = computed(() => current.value?.html || sampleHtml)
 const previewHtml = computed(() => securePreviewDocument(currentHtml.value))
 const completed = computed(() => criteria.value.filter(c => c.checked).length)
 
@@ -97,7 +96,15 @@ function restoreVersion(version) {
 async function refreshQuota() {
   const origin = import.meta.env.VITE_API_BASE_URL
   if (!origin) return
-  try { const response = await fetch(`${origin}/health`); if (response.ok) quota.value = { ...(await response.json()), online: true } } catch { quota.value.online = false }
+  const sequence = ++quotaSequence
+  try {
+    const response = await fetch(`${origin}/health`)
+    if (!response.ok) throw new Error('Health check failed')
+    const data = await response.json()
+    if (sequence === quotaSequence) quota.value = { ...data, online: true }
+  } catch {
+    if (sequence === quotaSequence) quota.value.online = false
+  }
 }
 async function generate() {
   const text = prompt.value.trim()
@@ -106,33 +113,76 @@ async function generate() {
   if (!origin) { error.value = '生成服务尚未配置。你仍可体验右侧示例应用。'; return }
   const source = current.value
   const previousCriteria = criteria.value.map(c => c.text)
-  error.value = ''; pendingCriteria = null; busy.value = true; streamHtml.value = ''; stage.value = '正在连接生成服务…'; controller.value = new AbortController()
+  const request = new AbortController()
+  activeRequest = request
+  const isCurrent = () => activeRequest === request && !request.signal.aborted
+  let pendingCriteria
+  let html
+  let failure
+  error.value = ''
+  busy.value = true
+  stage.value = '正在连接生成服务…'
   try {
-    const response = await fetch(`${origin}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: text, currentHtml: source.html, previousCriteria }), signal: controller.value.signal })
-    if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.message || `请求失败 (${response.status})`) }
-    await consumeSseStream(response.body, (type, data) => handleEvent(type, data, source, text), controller.value.signal)
-  } catch (e) { if (e.name !== 'AbortError') error.value = e.message || '生成失败，请稍后重试。' }
-  finally { busy.value = false; stage.value = ''; controller.value = null; streamHtml.value = ''; refreshQuota() }
-}
-function handleEvent(type, data, source, text) {
-  if (type === 'status') stage.value = data.stage || '正在生成…'
-  if (type === 'delta') streamHtml.value += data.text || ''
-  if (type === 'criteria') pendingCriteria = (data.items || []).map(text => ({ text, checked: false }))
-  if (type === 'done' && data.html) {
-    const nextCriteria = pendingCriteria || criteria.value.map(item => ({ ...item, checked: false }))
-    const version = { id: crypto.randomUUID(), title: text.slice(0, 34), prompt: text, parentId: source.id, parentTitle: source.title, html: data.html, criteria: nextCriteria, createdAt: new Date().toISOString() }
+    const response = await fetch(`${origin}/api/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: text, currentHtml: source.html, previousCriteria }),
+      signal: request.signal
+    })
+    if (!isCurrent()) return
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}))
+      throw new Error(body.message || `请求失败 (${response.status})`)
+    }
+    await consumeSseStream(response.body, (type, data) => {
+      if (!isCurrent() || html || failure) return
+      if (type === 'status') stage.value = data.stage || '正在生成…'
+      // Deltas are fragments of provider JSON, never a preview document.
+      if (type === 'criteria' && Array.isArray(data.items)) {
+        pendingCriteria = data.items.map(text => ({ text, checked: false }))
+      }
+      if (type === 'error') failure = data.message || '生成失败。'
+      if (type === 'done' && typeof data.html === 'string' && data.html.trim()) html = data.html
+    }, request.signal)
+    if (!isCurrent() || current.value.id !== source.id) return
+    if (!html) throw new Error(failure || '生成中断，已保留原页面，请重试。')
+    const version = {
+      id: crypto.randomUUID(), title: text.slice(0, 34), prompt: text,
+      parentId: source.id, parentTitle: source.title, html,
+      criteria: pendingCriteria || previousCriteria.map(text => ({ text, checked: false })),
+      createdAt: new Date().toISOString()
+    }
     addVersion(version, source.id)
     if (prompt.value.trim() === text) prompt.value = ''
+  } catch (e) {
+    if (isCurrent()) error.value = e.message || '生成失败，请稍后重试。'
+  } finally {
+    if (isCurrent()) finishRequest()
   }
-  if (type === 'error') error.value = data.message || '生成失败。'
 }
-function stop() { controller.value?.abort(); }
+function finishRequest() {
+  activeRequest = null
+  busy.value = false
+  stage.value = ''
+  refreshQuota()
+}
+function stop() {
+  const request = activeRequest
+  if (!request) return
+  finishRequest()
+  request.abort()
+}
 function copyPrompt(text) { navigator.clipboard?.writeText(text) }
 function downloadHtml() { const blob = new Blob([current.value?.html || ''], { type: 'text/html' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'atoms-demo.html'; a.click(); URL.revokeObjectURL(url) }
 function formatTime(value) { return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(new Date(value)) }
 let quotaTimer
 onMounted(() => { load(); refreshQuota(); quotaTimer = setInterval(refreshQuota, 45000) })
-onUnmounted(() => { clearInterval(quotaTimer); stop() })
+onUnmounted(() => {
+  clearInterval(quotaTimer)
+  quotaSequence++
+  activeRequest?.abort()
+  activeRequest = null
+})
 </script>
 
 <template>
