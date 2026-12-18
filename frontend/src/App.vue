@@ -213,7 +213,16 @@ function persist() {
 }
 watch([versions, activeId, criteria], persist, { deep: true })
 const drafts = new Map()
+const optimizing = ref(false)
+const sourceLabel = computed(() => {
+  const item = current.value
+  const number = versionNumber(item.remoteId || item.id)
+  if (item.sample) return '示例版'
+  if (number) return 'V' + number
+  return '本地版 · ' + formatTime(item.createdAt)
+})
 function selectVersion(version) {
+  optimizing.value = !version.blank
   const previous = current.value.id
   const next = version.id
   if (previous !== next && !busy.value) {
@@ -228,9 +237,10 @@ function selectVersion(version) {
   frameKey.value++
 }
 const promptInput = ref(null)
-async function improve(version) {
+async function improve(version, fromSession = false) {
   if (busy.value) return
   selectVersion(version)
+  optimizing.value = !version.blank && !fromSession
   showPanel(false)
   error.value = ''
   await nextTick()
@@ -265,6 +275,7 @@ async function generate() {
   const origin = import.meta.env.VITE_API_BASE_URL
   if (!origin) { error.value = '生成服务尚未配置，可在历史版本中体验示例应用。'; return }
   const source = current.value
+  const useSource = !source.blank && (!source.sample || optimizing.value)
   const previousCriteria = criteria.value.map(c => c.text)
   const request = new AbortController()
   activeRequest = request
@@ -280,7 +291,7 @@ async function generate() {
     const response = await fetch(`${origin}/api/generate`, {
       method: 'POST',
       headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: text, model: model.value, sessionId: source.blank ? source.id : undefined, parentId: source.conversation && !source.blank ? source.remoteId || source.id : undefined, currentHtml: source.sample ? '' : source.html, previousCriteria: source.sample ? [] : previousCriteria }),
+      body: JSON.stringify({ prompt: text, model: model.value, sessionId: source.blank ? source.id : undefined, parentId: source.conversation && !source.blank ? source.remoteId || source.id : undefined, currentHtml: useSource ? source.html : '', previousCriteria: useSource ? previousCriteria : [] }),
       signal: request.signal
     })
     if (!isCurrent()) return
@@ -311,6 +322,7 @@ async function generate() {
     drafts.delete(source.id)
     prompt.value = ''
     addVersion(version)
+    optimizing.value = false
     if (source.blank) versions.value = versions.value.filter(v => v.id !== source.id)
   } catch (e) {
     if (isCurrent()) error.value = e.message || '生成失败，请稍后重试。'
@@ -373,7 +385,7 @@ onUnmounted(() => {
           <template v-for="(group, i) in sessions" :key="group[0].conversation">
             <h4 v-if="!i || dayLabel(group.at(-1)) !== dayLabel(sessions[i-1].at(-1))">{{ dayLabel(group.at(-1)) }}</h4>
             <div class="session-row" :class="{ chosen: group[0].conversation === current.conversation }">
-              <button :disabled="busy" :title="fullName(group[0])" @click="improve(group.at(-1))">{{ shortName(group[0]) }}</button>
+              <button :disabled="busy" :title="fullName(group[0])" @click="improve(group.at(-1), true)">{{ shortName(group[0]) }}</button>
               <small>{{ group[0].blank ? 0 : group.length }} 轮</small>
               <el-button text title="重命名" aria-label="重命名" @click="editName(group[0])">编辑</el-button>
             </div>
@@ -383,9 +395,9 @@ onUnmounted(() => {
           <el-button text type="primary" :disabled="busy" @click="improve(version)">继续优化</el-button>
           <el-button :disabled="busy" v-if="!version.sample" text class="restore-button" @click.stop="restoreVersion(version)">恢复</el-button></div></div></section>
       <section v-show="!collapsed && !historyOpen" class="chat-column">
-        <div class="panel-heading"><div v-if="messages.length || current.blank" class="chat-heading">
+        <div class="panel-heading"><div v-if="optimizing" class="optimization-heading"><div>继续优化 · {{ sourceLabel }}</div><h1 :title="current.title">{{ current.title }}</h1></div><div v-else-if="messages.length || current.blank" class="chat-heading">
           <button :title="fullName(messages[0] || current)" @click="editName(messages[0] || current)">{{ shortName(messages[0] || current) }} ✎</button>
-        </div><div v-else><div class="eyebrow">YOUR CREATIVE SPACE</div><h1>把想法变成应用</h1><p>描述你想做什么，AI 会为你搭建一个可交互的网页。</p></div><el-button text :disabled="busy" @click="newSession">新会话</el-button><el-button text class="more-button" @click="collapsed = true">收起</el-button></div>
+        </div><div v-else><div class="eyebrow">YOUR CREATIVE SPACE</div><h1>把想法变成应用</h1><p>描述你想做什么，AI 会为你搭建一个可交互的网页。</p></div><el-button v-if="!optimizing" text :disabled="busy" @click="newSession">新会话</el-button><el-button text class="more-button" @click="collapsed = true">收起</el-button></div>
         <div class="chat-content" :class="{ chatting: messages.length }">
           <div v-if="messages.length" ref="chatLog" class="chat-log" role="log" aria-label="历史对话">
             <article v-for="(turn, index) in messages" :key="turn.id">
@@ -402,24 +414,24 @@ onUnmounted(() => {
               </div>
             </article>
           </div>
-          <div v-else class="welcome-card"><div class="welcome-icon"><el-icon><MagicStick /></el-icon></div><div><strong>你好，Builder</strong><p>从一个小想法开始，看看它如何变成真实的产品。</p></div></div>
-          <div v-if="!current.sample && !current.blank" class="edit-source">
-            <span>基于「{{ current.title }}」生成新版本</span>
+          <div v-else-if="!optimizing" class="welcome-card"><div class="welcome-icon"><el-icon><MagicStick /></el-icon></div><div><strong>你好，Builder</strong><p>从一个小想法开始，看看它如何变成真实的产品。</p></div></div>
+          <div v-if="optimizing || (!current.sample && !current.blank)" class="edit-source">
+            <span>基于「{{ current.title }}」{{ sourceLabel }} 生成新版本</span>
             <el-button text type="primary" :disabled="busy" @click="historyTab = 'versions'; showPanel(true)">切换版本</el-button>
           </div>
           <div class="model-choice"><select v-model="model" aria-label="会话模型" :disabled="busy"><option value="deepseek">DeepSeek</option></select><small>目前仅接入 DeepSeek</small></div>
           <div v-for="(item,i) in queued" :key="i" class="pending-item"><span>{{ i+1 }}. {{ item }}</span><button :disabled="busy" @click="queued.splice(i,1)">移除</button></div>
-          <div class="prompt-label"><span>{{ current.sample || current.blank ? '描述你的应用' : '希望如何优化？' }}</span><span class="char-count">{{ combined.length }} / 3000</span></div>
-          <el-input ref="promptInput" :disabled="busy" v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="messages.length ? 2 : 5" maxlength="3000" resize="none" :placeholder="current.sample || current.blank ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
-          <div class="prompt-tools"><el-button text :disabled="busy || !prompt.trim() || combined.length > 3000" @click="appendRequirement">＋ 追加要求</el-button><el-button v-if="busy" class="send-button stop-button" @click="stop">停止生成</el-button><el-button v-else type="primary" class="send-button" :disabled="!combined || combined.length > 3000 || !quota.remaining" @click="generate"><el-icon><MagicStick /></el-icon> {{ queued.length ? '合并生成 · 1 次' : '开始生成' }}</el-button></div>
+          <div class="prompt-label"><span>{{ (current.sample && !optimizing) || current.blank ? '描述你的应用' : '希望如何优化？' }}</span><span class="char-count">{{ combined.length }} / 3000</span></div>
+          <el-input ref="promptInput" :disabled="busy" v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="messages.length ? 2 : 5" maxlength="3000" resize="none" :placeholder="(current.sample && !optimizing) || current.blank ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
+          <div class="prompt-tools"><el-button text :disabled="busy || !prompt.trim() || combined.length > 3000" @click="appendRequirement">＋ 追加要求</el-button><el-button v-if="busy" class="send-button stop-button" @click="stop">停止生成</el-button><el-button v-else type="primary" class="send-button" :disabled="!combined || combined.length > 3000 || !quota.remaining" @click="generate"><el-icon><MagicStick /></el-icon> {{ queued.length ? '合并生成 · 1 次' : optimizing ? '生成新版本' : '开始生成' }}</el-button></div>
           <small class="batch-note">{{ combined.length > 3000 ? '合计超过 3000 字，请精简后再生成' : '可连续追加，点击生成才调用一次模型。' }}</small>
           <div v-if="busy" class="generating-status"><span class="loading-orb"></span><span>{{ stage || '正在构建你的应用…' }}</span></div>
           <el-alert v-if="error" :title="error" type="warning" :closable="true" show-icon class="error-alert" @close="error = ''" />
-          <div v-if="current.sample" class="suggestion-title">灵感起点 <span>点击体验示例，免费且无需 API</span></div>
-          <button v-if="current.sample" class="suggestion-card" @click="prompt = '帮我设计一个清爽好用的个人任务管理应用，可以添加任务、完成任务并按状态查看。'">
+          <div v-if="current.sample && !optimizing" class="suggestion-title">灵感起点 <span>点击体验示例，免费且无需 API</span></div>
+          <button v-if="current.sample && !optimizing" class="suggestion-card" @click="prompt = '帮我设计一个清爽好用的个人任务管理应用，可以添加任务、完成任务并按状态查看。'">
             <span class="suggestion-icon"><el-icon><CircleCheck /></el-icon></span><span class="suggestion-copy"><strong>个人任务管理器</strong><small>添加任务 · 状态追踪 · 简洁清爽</small></span><el-icon class="suggestion-arrow"><ArrowUp /></el-icon>
           </button>
-          <div v-if="!messages.length" class="privacy-note"><el-icon><Setting /></el-icon> 成功生成的会话与源码存入数据库，通过此浏览器访问 · 全局 20 次，每 IP 每小时 3 次 · 单次最多 6,000 tokens</div>
+          <div v-if="!messages.length && !optimizing" class="privacy-note"><el-icon><Setting /></el-icon> 成功生成的会话与源码存入数据库，通过此浏览器访问 · 全局 20 次，每 IP 每小时 3 次 · 单次最多 6,000 tokens</div>
         </div>
       </section>
 

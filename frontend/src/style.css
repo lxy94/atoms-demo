@@ -80,4 +80,8 @@ body:has(.workspace.expanded){overflow:hidden}
 .pending-item{border-radius:9px;background:#f5f6fb;padding:9px;overflow-wrap:anywhere;white-space:pre-wrap}
 .pending-item button{flex:none;color:#554ac9;background:none;border:none;cursor:pointer}
 .batch-note{display:block;margin:7px 0}
+.optimization-heading{min-width:0;flex:1}
+.optimization-heading>div{font-size:12px;font-weight:600;color:#6259ef}
+.optimization-heading h1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:5px 0}
+
 
