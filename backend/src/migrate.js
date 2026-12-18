@@ -1,0 +1,11 @@
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { Pool } from 'pg'
+
+if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required to run migrations')
+const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.DATABASE_URL.includes('render.com') ? { rejectUnauthorized: false } : undefined })
+try {
+  const sql = await readFile(fileURLToPath(new URL('../migrations/001_quota.sql', import.meta.url)), 'utf8')
+  await pool.query(sql)
+  console.log('Database migrations completed')
+} finally { await pool.end() }

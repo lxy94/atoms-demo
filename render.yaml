@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: atoms-demo-api
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm ci
+    startCommand: npm run migrate && npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: atoms-demo-db
+          property: connectionString
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: RATE_LIMIT_SALT
+        generateValue: true
+      - key: FRONTEND_ORIGINS
+        sync: false
+      - key: GLOBAL_LIMIT
+        value: 20
+      - key: IP_HOURLY_LIMIT
+        value: 3
+databases:
+  - name: atoms-demo-db
+    databaseName: atoms_demo
+    user: atoms_demo
+    plan: free

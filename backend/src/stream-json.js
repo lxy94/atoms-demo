@@ -1,0 +1,56 @@
+export const MAX_HTML_BYTES = 30 * 1024
+
+export function validateGeneration(text) {
+  let value
+  try { value = JSON.parse(text) } catch { throw new Error('Model returned incomplete or invalid JSON') }
+  if (!value || !Array.isArray(value.criteria) || value.criteria.length < 3 || value.criteria.length > 5 || value.criteria.some(x => typeof x !== 'string' || !x.trim())) throw new Error('Model response must include 3 to 5 acceptance criteria')
+  if (typeof value.html !== 'string' || !value.html.trim()) throw new Error('Model response is missing HTML')
+  if (Buffer.byteLength(value.html, 'utf8') > MAX_HTML_BYTES) throw new Error('Generated HTML exceeds 30 KB')
+  return { criteria: value.criteria.map(x => x.trim()), html: value.html }
+}
+
+export async function readProviderStream(body, onContent = () => {}) {
+  const decoder = new TextDecoder()
+  let pending = '', content = '', htmlStart = -1, htmlCursor = -1, htmlEnded = false
+  const emitHtml = () => {
+    if (htmlStart < 0) {
+      const match = /"html"\s*:\s*"/.exec(content)
+      if (!match) return
+      htmlStart = match.index; htmlCursor = match.index + match[0].length
+    }
+    let plainStart = htmlCursor
+    while (htmlCursor < content.length && !htmlEnded) {
+      const char = content[htmlCursor]
+      if (char === '"') {
+        if (htmlCursor > plainStart) onContent(content.slice(plainStart, htmlCursor))
+        htmlCursor++; htmlEnded = true; return
+      }
+      if (char === '\\') {
+        if (htmlCursor > plainStart) onContent(content.slice(plainStart, htmlCursor))
+        let end = htmlCursor + 2
+        if (content[htmlCursor + 1] === 'u') end = htmlCursor + 6
+        if (end > content.length) { plainStart = htmlCursor; return }
+        const token = content.slice(htmlCursor, end)
+        try { onContent(JSON.parse(`"${token}"`)) } catch { throw new Error('Invalid JSON escape in streamed HTML') }
+        htmlCursor = end; plainStart = htmlCursor; continue
+      }
+      htmlCursor++
+    }
+    if (htmlCursor > plainStart && !htmlEnded) onContent(content.slice(plainStart, htmlCursor))
+  }
+  for await (const chunk of body) {
+    pending += decoder.decode(chunk, { stream: true })
+    const lines = pending.split(/\r?\n/); pending = lines.pop() || ''
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue
+      const data = line.slice(5).trim()
+      if (data === '[DONE]') continue
+      let packet
+      try { packet = JSON.parse(data) } catch { continue }
+      const delta = packet.choices?.[0]?.delta?.content
+      if (typeof delta === 'string') { content += delta; emitHtml() }
+    }
+  }
+  pending += decoder.decode()
+  return validateGeneration(content)
+}

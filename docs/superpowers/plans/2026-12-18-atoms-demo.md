@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Prompt length ≤ 3,000 characters. Current HTML ≤ 30 KB. Each model response ≤ 6,000 output tokens.
-- Global lifetime quota is 20 model requests. Per IP quota is 5 requests in a rolling hour.
+- Global lifetime quota is 20 model requests. Per IP quota is 3 requests in a rolling hour.
 - Reserve quota before calling the provider. Canceled or failed dispatched calls count. Never auto-retry.
 - Browser persistence is limited to the current origin and 10 versions.
 - Keep API credentials and the challenge prompt out of public source and client assets.
@@ -85,7 +85,7 @@
 - Modify backend/src/server.js
 
 **Interfaces:**
-- reserveAttempt({pool, ipHash, now}) atomically reserves one of 20 global lifetime slots and one of 5 per-IP rolling-hour slots.
+- reserveAttempt({pool, ipHash, now}) atomically reserves one of 20 global lifetime slots and one of 3 per-IP rolling-hour slots.
 - Schema stores one global usage row and recent hashed-IP attempts. Use a transaction and row lock. Provider calls occur only after reservation commits.
 - If DB reservation fails, return 503 without contacting DeepSeek.
 

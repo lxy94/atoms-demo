@@ -1,0 +1,62 @@
+import http from 'node:http'
+import { pathToFileURL } from 'node:url'
+import { Pool } from 'pg'
+import { generateWithDeepSeek } from './provider.js'
+import { hashIp, reserveAttempt } from './quota.js'
+import { MAX_HTML_BYTES } from './stream-json.js'
+
+const BODY_LIMIT = 70 * 1024
+const PROMPT_LIMIT = 3000
+
+function json(res, status, value) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)) }
+async function readJson(req) {
+  const chunks = []; let bytes = 0
+  for await (const chunk of req) { bytes += chunk.length; if (bytes > BODY_LIMIT) throw Object.assign(new Error('Request body is too large'), { status: 413 }); chunks.push(chunk) }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw Object.assign(new Error('Invalid JSON body'), { status: 400 }) }
+}
+
+export function createServer({ env = process.env, pool = new Pool({ connectionString: env.DATABASE_URL, ssl: env.DATABASE_URL?.includes('render.com') ? { rejectUnauthorized: false } : undefined }), fetchImpl = fetch, generate = generateWithDeepSeek } = {}) {
+  const origins = (env.FRONTEND_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173').split(',').map(x => x.trim()).filter(Boolean)
+  return http.createServer(async (req, res) => {
+    const origin = req.headers.origin
+    if (origin && origins.includes(origin)) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS') }
+    if (req.method === 'OPTIONS') { res.writeHead(204); return res.end() }
+    const path = new URL(req.url, 'http://localhost').pathname
+    if (req.method === 'GET' && path === '/health') {
+      try { const result = await pool.query('SELECT used FROM quota_global WHERE id = 1'); const used = Number(result.rows[0]?.used || 0); const limit = Number(env.GLOBAL_LIMIT || 20); return json(res, 200, { ok: true, remaining: Math.max(0, limit - used), limit }) }
+      catch { return json(res, 503, { ok: false, message: 'Quota database unavailable' }) }
+    }
+    if (req.method !== 'POST' || path !== '/api/generate') return json(res, 404, { error: 'not_found' })
+    let body
+    try { body = await readJson(req) } catch (e) { return json(res, e.status || 400, { code: 'invalid_request', message: e.message }) }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { code: 'invalid_request', message: 'Request must be a JSON object' })
+    if (typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.trim().length > PROMPT_LIMIT) return json(res, 400, { code: 'invalid_prompt', message: `prompt must contain 1 to ${PROMPT_LIMIT} characters` })
+    if (typeof body.currentHtml !== 'undefined' && (typeof body.currentHtml !== 'string' || Buffer.byteLength(body.currentHtml) > MAX_HTML_BYTES)) return json(res, 400, { code: 'invalid_html', message: 'currentHtml exceeds 30 KB' })
+    if (typeof body.previousCriteria !== 'undefined' && (!Array.isArray(body.previousCriteria) || body.previousCriteria.length > 5 || body.previousCriteria.some(x => typeof x !== 'string' || x.length > 250))) return json(res, 400, { code: 'invalid_criteria', message: 'previousCriteria must contain at most 5 short strings' })
+    if (!env.DEEPSEEK_API_KEY) return json(res, 503, { code: 'model_unconfigured', message: 'Generation service is not configured yet.' })
+    const rawIp = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').toString().split(',').at(-1).trim()
+    let reservation
+    try { reservation = await reserveAttempt({ pool, ipHash: hashIp(rawIp, env.RATE_LIMIT_SALT || 'local-development-salt'), globalLimit: Number(env.GLOBAL_LIMIT || 20), ipLimit: Number(env.IP_HOURLY_LIMIT || 3) }) }
+    catch { return json(res, 503, { code: 'quota_unavailable', message: 'Generation quota service is temporarily unavailable.' }) }
+    if (!reservation.ok) return json(res, 429, { code: reservation.reason === 'global' ? 'quota_exhausted' : 'ip_rate_limited', message: reservation.reason === 'global' ? 'Demo generation limit has been reached.' : 'Please wait before trying again.', remaining: reservation.remaining })
+
+    const controller = new AbortController()
+    res.on('close', () => { if (!res.writableEnded) controller.abort() })
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' })
+    const send = (event, data) => { if (!res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`) }
+    send('status', { stage: 'DeepSeek 正在生成页面与验收清单…' })
+    try {
+      const result = await generate({ prompt: body.prompt.trim(), currentHtml: body.currentHtml || '', previousCriteria: body.previousCriteria || [], apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || 'deepseek-chat', fetchImpl, signal: controller.signal, onEvent: (type, data) => { if (type === 'model_delta') send('delta', data) } })
+      send('criteria', { items: result.criteria })
+      send('done', { html: result.html, remaining: reservation.remaining })
+    } catch (e) {
+      if (!controller.signal.aborted) send('error', { code: 'generation_failed', message: e.message || 'Generation failed' })
+    } finally { if (!res.destroyed) res.end() }
+  })
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const server = createServer()
+  const port = Number(process.env.PORT || 10000)
+  server.listen(port, '0.0.0.0', () => console.log(`Atoms Demo API listening on ${port}`))
+}
