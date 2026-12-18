@@ -8,7 +8,7 @@ export function owner(req) {
 }
 
 export async function history(pool, key) {
-  const result = await pool.query('SELECT snapshot, conversation_name FROM app_turns WHERE owner_hash=$1 ORDER BY created_at DESC, id DESC', [key])
+  const result = await pool.query('SELECT t.snapshot, s.title AS conversation_name FROM app_turns t JOIN app_sessions s ON s.id=t.conversation AND s.owner_hash=t.owner_hash WHERE t.owner_hash=$1 ORDER BY t.created_at DESC, t.id DESC', [key])
   return result.rows.map(row => ({ ...row.snapshot, conversationName: row.conversation_name }))
 }
 
@@ -25,16 +25,28 @@ export function context(turns, parent) {
   })
 }
 
-export async function saveTurn(pool, key, parent, prompt, result) {
+export async function saveTurn(pool, key, parent, prompt, result, sessionId) {
   const version = {
-    id: randomUUID(), conversation: parent?.conversation || randomUUID(),
+    id: randomUUID(), conversation: parent?.conversation || sessionId || randomUUID(), model: 'deepseek',
     parentId: parent?.id, parentTitle: parent?.title,
     createdAt: new Date().toISOString(), title: result.appName || [...(result.html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1].trim() || prompt)].slice(0, 12).join(''), prompt,
     reply: result.reply || '已生成页面。验收项：' + result.criteria.join('、'),
     criteria: result.criteria.map(text => ({ text, checked: false })),
     html: result.html, service
   }
-  await pool.query('INSERT INTO app_turns(owner_hash,id,conversation,parent,snapshot) VALUES($1,$2,$3,$4,$5)',
-    [key, version.id, version.conversation, version.parentId || null, version])
-  return version
+  const saved = await pool.query(`
+    WITH session AS (
+      INSERT INTO app_sessions(id,owner_hash,title,first_prompt) VALUES($3,$1,$6,$6)
+      ON CONFLICT(id) DO UPDATE SET
+        title=CASE WHEN app_sessions.title='' THEN excluded.title ELSE app_sessions.title END,
+        first_prompt=CASE WHEN app_sessions.first_prompt='' THEN excluded.first_prompt ELSE app_sessions.first_prompt END
+      WHERE app_sessions.owner_hash=$1
+      RETURNING id,title
+    ), turn AS (
+      INSERT INTO app_turns(owner_hash,id,conversation,parent,snapshot)
+      SELECT $1,$2,id,$4,$5 FROM session RETURNING id
+    ) SELECT title FROM session JOIN turn ON true`,
+    [key, version.id, version.conversation, version.parentId || null, version, prompt.split('\n\n')[0]])
+  if (!saved.rowCount) throw new Error('Unknown session')
+  return { ...version, conversationName: saved.rows[0].title }
 }

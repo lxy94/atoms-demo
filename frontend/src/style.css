@@ -73,3 +73,11 @@ body:has(.workspace.expanded){overflow:hidden}
 .rename-dialog::backdrop{background:#17163255}
 .rename-dialog input{display:block;width:100%;margin:16px 0;padding:11px;border:1px solid #c4c0ed;border-radius:8px}
 @media(max-width:800px){.chat-column:has(.chatting){height:80dvh}}
+.empty-canvas{flex:1;background:white}
+.model-choice,.pending-item{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;font-size:12px}
+.model-choice select{background:#f5f4ff;border:1px solid #dad7ff;color:#5148c7;padding:6px 10px;border-radius:8px}
+.model-choice small,.batch-note{font-size:11px;color:#666d85}
+.pending-item{border-radius:9px;background:#f5f6fb;padding:9px;overflow-wrap:anywhere;white-space:pre-wrap}
+.pending-item button{flex:none;color:#554ac9;background:none;border:none;cursor:pointer}
+.batch-note{display:block;margin:7px 0}
+

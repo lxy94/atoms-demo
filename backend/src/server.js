@@ -33,6 +33,21 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
       try { return json(res, 200, await history(pool, key)) }
       catch { return json(res, 503, { message: '历史会话暂时不可用' }) }
     }
+    if (path === '/api/sessions' && ['GET','POST'].includes(req.method)) {
+      if (!key) return json(res, 401, { message: '缺少工作区凭证' })
+      try {
+        if (req.method === 'GET') {
+          const result = await pool.query(`SELECT id,title,model,created_at AS "createdAt" FROM app_sessions WHERE owner_hash=$1 AND first_prompt='' ORDER BY created_at DESC`, [key])
+          return json(res, 200, result.rows)
+        }
+        const input = await readJson(req)
+        if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input?.id)) return json(res,400,{})
+        const saved = await pool.query(`INSERT INTO app_sessions(id,owner_hash) SELECT $1,$2 WHERE
+          (SELECT count(*) FROM app_sessions WHERE owner_hash=$2 AND first_prompt='') < 30
+          ON CONFLICT DO NOTHING RETURNING id`, [input.id,key])
+        return json(res, saved.rowCount ? 201 : 409, {})
+      } catch { return json(res,503,{}) }
+    }
     if (req.method === 'POST' && path === '/api/history/rename') {
       if (!key) return json(res, 401, { message: '缺少工作区凭证' })
       try {
@@ -41,7 +56,7 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
         if (typeof name !== 'string' || name.length > 120 || typeof input.conversation !== 'string')
           return json(res, 400, { message: '名称最多 120 个字符' })
         const result = await pool.query(
-          'UPDATE app_turns SET conversation_name=$1 WHERE owner_hash=$2 AND conversation::text=$3 AND parent IS NULL',
+          `UPDATE app_sessions SET title=COALESCE($1,first_prompt) WHERE owner_hash=$2 AND id::text=$3`,
           [name.trim() || null, key, input.conversation])
         if (!result.rowCount) return json(res, 404, { message: '未找到会话' })
         return json(res, 200, { name: name.trim() })
@@ -55,6 +70,13 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
     if (typeof body.currentHtml !== 'undefined' && (typeof body.currentHtml !== 'string' || Buffer.byteLength(body.currentHtml) > MAX_HTML_BYTES)) return json(res, 400, { code: 'invalid_html', message: 'currentHtml exceeds 30 KB' })
     if (typeof body.previousCriteria !== 'undefined' && (!Array.isArray(body.previousCriteria) || body.previousCriteria.length > 5 || body.previousCriteria.some(x => typeof x !== 'string' || x.length > 250))) return json(res, 400, { code: 'invalid_criteria', message: 'previousCriteria must contain at most 5 short strings' })
     if (!env.DEEPSEEK_API_KEY) return json(res, 503, { code: 'model_unconfigured', message: 'Generation service is not configured yet.' })
+    if (body.model && body.model !== 'deepseek') return json(res,400,{message:'目前仅支持 DeepSeek'})
+    if (body.sessionId) {
+      try {
+        const found = await pool.query("SELECT id FROM app_sessions WHERE id::text=$1 AND owner_hash=$2 AND first_prompt=''", [body.sessionId,key])
+        if (!found.rowCount || body.parentId) return json(res,409,{message:'请重新打开该会话'})
+      } catch { return json(res,503,{message:'读取会话失败'}) }
+    }
     let parent, thread = ''
     if (body.parentId) {
       try {
@@ -78,7 +100,7 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
     try {
       const result = await generate({ prompt: body.prompt.trim(), thread, currentHtml: parent?.html || body.currentHtml || '', previousCriteria: body.previousCriteria || [], apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || 'deepseek-chat', fetchImpl, signal: controller.signal, onEvent: (type, data) => { if (type === 'model_delta') send('delta', data) } })
       if (controller.signal.aborted) return
-      const version = key ? await saveTurn(pool, key, parent, body.prompt.trim(), result) : undefined
+      const version = key ? await saveTurn(pool, key, parent, body.prompt.trim(), result, body.sessionId) : undefined
       send('criteria', { items: result.criteria })
       send('done', { version, html: result.html, remaining: reservation.remaining })
     } catch (e) {

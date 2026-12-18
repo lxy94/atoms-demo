@@ -9,5 +9,6 @@ try {
   await pool.query(sql)
   await pool.query(await readFile(new URL('../migrations/002_history.sql', import.meta.url), 'utf8'))
   await pool.query('ALTER TABLE app_turns ADD COLUMN IF NOT EXISTS conversation_name text')
+  await pool.query(await readFile(new URL('../migrations/003_sessions.sql', import.meta.url), 'utf8'))
   console.log('Database migrations completed')
 } finally { await pool.end() }
