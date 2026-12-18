@@ -366,7 +366,7 @@ async function sendPause(request) {
     const data = await response.json()
     if (activeRequest !== request) return
     if (data.state === 'paused') return acknowledgePause(request)
-    if (data.state === 'saving' || data.state === 'finished') {
+    if (['checking', 'saving', 'finished'].includes(data.state)) {
       saving.value = true
       stage.value = '正在接收最终结果…'
       return
@@ -450,7 +450,7 @@ onUnmounted(() => {
               <p class="ai-message"><b>AI</b> {{ turn.reply }}</p>
               <div class="app-card" :class="{ chosen: (current.remoteId || activeId) === turn.id }">
                 <button :disabled="busy" @click="selectVersion(turn)">
-                  <strong>{{ turn.title }}</strong> · V{{ index + 1 }}
+                  <strong>{{ turn.title }}</strong><small v-if="turn.verification">自测通过 · {{ turn.verification.count }} 步</small> · V{{ index + 1 }}
                   <small v-if="turn.parentId">基于 V{{ versionNumber(turn.parentId) }}</small>
                 </button>
                 <div><el-button text :disabled="busy" @click="selectVersion(turn)">查看预览</el-button>
@@ -468,7 +468,7 @@ onUnmounted(() => {
           <div v-for="(item,i) in queued" :key="i" class="pending-item"><span>{{ i+1 }}. {{ item }}</span><button :disabled="busy" @click="queued.splice(i,1)">移除</button></div>
           <div class="prompt-label"><span>{{ (current.sample && !optimizing) || current.blank ? '描述你的应用' : '希望如何优化？' }}</span><span class="char-count">{{ combined.length }} / 3000</span></div>
           <el-input ref="promptInput" :disabled="busy" v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="messages.length ? 2 : 5" maxlength="3000" resize="none" :placeholder="(current.sample && !optimizing) || current.blank ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
-          <div class="prompt-tools"><el-button text :disabled="busy || !prompt.trim() || combined.length > 3000" @click="appendRequirement">＋ 追加要求</el-button><el-button v-if="busy" class="send-button stop-button" :disabled="pausing || saving" @click="pause">{{ saving ? '保存中' : pausing ? '暂停中…' : '暂停' }}</el-button><el-button v-else type="primary" class="send-button" :disabled="!combined || combined.length > 3000 || !quota.remaining" @click="generate"><el-icon><MagicStick /></el-icon> {{ queued.length ? '合并生成 · 1 次' : optimizing ? '生成新版本' : '开始生成' }}</el-button></div>
+          <div class="prompt-tools"><el-button text :disabled="busy || !prompt.trim() || combined.length > 3000" @click="appendRequirement">＋ 追加要求</el-button><el-button v-if="busy" class="send-button stop-button" :disabled="pausing || saving" @click="pause">{{ saving ? '校验与保存中' : pausing ? '暂停中…' : '暂停' }}</el-button><el-button v-else type="primary" class="send-button" :disabled="!combined || combined.length > 3000 || !quota.remaining" @click="generate"><el-icon><MagicStick /></el-icon> {{ queued.length ? '合并生成 · 1 次' : optimizing ? '生成新版本' : '开始生成' }}</el-button></div>
           <small class="batch-note">{{ combined.length > 3000 ? '合计超过 3000 字，请精简后再生成' : '可连续追加，点击生成才调用一次模型。' }}</small>
           <p v-if="pauseNotice" role="status" class="batch-note">{{ pauseNotice }}</p>
           <div v-if="busy" class="generating-status"><span class="loading-orb"></span><span>{{ stage || '正在构建你的应用…' }}</span></div>

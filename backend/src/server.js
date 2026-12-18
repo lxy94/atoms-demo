@@ -1,3 +1,4 @@
+import { verifyApp, CheckError } from './verify.js'
 import { owner, history, context, saveTurn } from './history.js'
 import { randomUUID } from 'node:crypto'
 import http from 'node:http'
@@ -17,7 +18,7 @@ async function readJson(req) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw Object.assign(new Error('Invalid JSON body'), { status: 400 }) }
 }
 
-export function createServer({ env = process.env, pool = new Pool({ connectionString: env.DATABASE_URL, ssl: env.DATABASE_URL?.includes('render.com') ? { rejectUnauthorized: false } : undefined }), fetchImpl = fetch, generate = generateWithDeepSeek } = {}) {
+export function createServer({ env = process.env, pool = new Pool({ connectionString: env.DATABASE_URL, ssl: env.DATABASE_URL?.includes('render.com') ? { rejectUnauthorized: false } : undefined }), fetchImpl = fetch, generate = generateWithDeepSeek, verify = verifyApp } = {}) {
   const origins = (env.FRONTEND_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173').split(',').map(x => x.trim()).filter(Boolean)
   const jobs = new Map()
   return http.createServer(async (req, res) => {
@@ -112,7 +113,7 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
     const jobId = key && key + '/' + randomUUID()
     if (jobId) jobs.set(jobId, job)
     res.on('close', () => {
-      if (!res.writableEnded && job.state === 'running') controller.abort()
+      if (!res.writableEnded && job.state !== 'saving') controller.abort()
     })
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' })
     const send = (event, data) => { if (!res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`) }
@@ -121,9 +122,19 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
     }, { once: true })
     send('status', { requestId: jobId?.split('/')[1], stage: 'DeepSeek 正在生成页面与验收清单…' })
     try {
-      const result = await generate({ prompt: body.prompt.trim(), thread, currentHtml: parent?.html || body.currentHtml || '', previousCriteria: body.previousCriteria || [], apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || 'deepseek-chat', fetchImpl, signal: controller.signal, onEvent: (type, data) => { if (!controller.signal.aborted && type === 'model_delta') send('delta', data) } })
+      const result = await generate({ prompt: body.prompt.trim(), thread, currentHtml: parent?.html || body.currentHtml || '', previousCriteria: body.previousCriteria || [], apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || 'deepseek-chat', fetchImpl, signal: controller.signal, onEvent: () => {} })
       if (controller.signal.aborted) return
       // Claim the result synchronously before awaiting the database.
+      job.state = 'checking'
+      send('status', { stage: '正在浏览器中自测页面与交互…', saving: true })
+      try {
+        result.verification = await verify(result, controller.signal)
+      } catch (e) {
+        const reason = e instanceof CheckError ? e.message : '浏览器启动或运行失败'
+        console.error('Preview verification failed', e.name, reason)
+        send('error', { code: 'verification_failed', message: reason + '，已保留原版本。' })
+        return
+      }
       job.state = 'saving'
       send('status', { stage: '模型已返回，正在保存版本…', saving: true })
       const version = key ? await saveTurn(pool, key, parent, body.prompt.trim(), result, body.sessionId) : undefined

@@ -67,7 +67,7 @@ export function projectFiles(version) {
   return files
 }
 
-export function downloadProject(version) {
+export function projectZip(version) {
   const files = projectFiles(version)
   const encoder = new TextEncoder()
   const local = [], directory = []
@@ -82,8 +82,11 @@ export function downloadProject(version) {
   }
   const count = directory.length / 2
   const end = fields([0x06054b50], 0, 0, count, count, [directory.reduce((n, part) => n + part.length, 0)], [offset], 0)
+  return new Blob([...local, ...directory, end], { type: 'application/zip' })
+}
+export function downloadProject(version) {
   const link = document.createElement('a')
-  link.href = URL.createObjectURL(new Blob([...local, ...directory, end], { type: 'application/zip' }))
+  link.href = URL.createObjectURL(projectZip(version))
   link.download = 'atoms-' + version.id + '.zip'
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 30000)

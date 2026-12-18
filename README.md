@@ -29,3 +29,10 @@ Render 免费服务可能休眠，首次请求需要等待唤醒。提交前检�
 ## 已知范围
 
 HTML/CSS/JavaScript 在 sandbox iframe 中运行；验收清单由用户手动确认，系统不尝试自动理解任意自然语言并执行 Playwright 测试。工作区及最多 10 个版本保存在当前浏览器 localStorage，不跨设备同步。
+
+### 生成前的浏览器验收
+
+在 backend 下运行 npm ci 和 npx playwright install chromium --only-shell。构建和启动时使用相同的 PLAYWRIGHT_BROWSERS_PATH，设为 0 可将浏览器安装在项目依赖目录。Render 的已有服务也需更新构建命令及环境变量。
+
+DeepSeek 在一次响应内同时生成 HTML 和声明式 steps。Playwright 使用禁止外网访问的独立页面和沙箱 iframe 检查脚本、可见元素、操作结果及数字块重叠。仅检查通过才保存并发送 done。自测失败保留旧版本，不自动重试，已发起的模型请求仍计入额度。此检查仅覆盖指定路径，不保证所有功能正确。
+

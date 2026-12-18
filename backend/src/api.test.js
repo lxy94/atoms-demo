@@ -32,12 +32,12 @@ test('streams validated fake generation output and reserves exactly one slot', a
     },
   }
   let modelCalls = 0
-  const server = createServer({ env: { DEEPSEEK_API_KEY: 'test-only', RATE_LIMIT_SALT: 'salt' }, pool, generate: async ({ onEvent }) => { modelCalls++; onEvent('model_delta', { text: '<h1>嗨</h1>' }); return { criteria: ['显示标题', '可以互动', '适配屏幕'], html: '<h1>嗨</h1>' } } })
+  const server = createServer({ env: { DEEPSEEK_API_KEY: 'test-only', RATE_LIMIT_SALT: 'salt' }, pool, verify: async () => ({count: 1}), generate: async ({ onEvent }) => { modelCalls++; onEvent('model_delta', { text: '<h1>嗨</h1>' }); return { criteria: ['显示标题', '可以互动', '适配屏幕'], html: '<h1>嗨</h1>' } } })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close())
   const response = await fetch(`http://127.0.0.1:${server.address().port}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: '生成页面' }) })
   const stream = await response.text()
   assert.equal(response.status, 200)
-  assert.match(stream, /event: delta\ndata: \{"text":"<h1>嗨<\/h1>"\}/)
+  assert.doesNotMatch(stream, /event: delta/)
   assert.match(stream, /event: done/)
   assert.equal(modelCalls, 1); assert.equal(state.used, 1)
 })
