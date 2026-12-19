@@ -54,3 +54,30 @@ export async function readProviderStream(body, onContent = () => {}) {
   pending += decoder.decode()
   return validateGeneration(content)
 }
+
+export async function readProviderText(body, onContent = () => {}) {
+  const decoder = new TextDecoder()
+  let pending = '', content = ''
+  const consume = line => {
+    if (!line.startsWith('data:')) return
+    const data = line.slice(5).trim()
+    if (!data || data === '[DONE]') return
+    let packet
+    try { packet = JSON.parse(data) } catch { return }
+    const delta = packet.choices?.[0]?.delta?.content
+    if (typeof delta === 'string') {
+      content += delta
+      if (Buffer.byteLength(content, 'utf8') > 220 * 1024) throw new Error('Model project response exceeds 220 KB')
+      onContent(delta)
+    }
+  }
+  for await (const chunk of body) {
+    pending += decoder.decode(chunk, { stream: true })
+    const lines = pending.split(/\r?\n/)
+    pending = lines.pop() || ''
+    for (const line of lines) consume(line)
+  }
+  pending += decoder.decode()
+  if (pending) for (const line of pending.split(/\r?\n/)) consume(line)
+  return content
+}

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readProviderStream, validateGeneration } from './stream-json.js'
+import { readProviderStream, readProviderText, validateGeneration } from './stream-json.js'
 
 test('validates a complete generation and counts unicode HTML by UTF-8 bytes', () => {
   const html = '<h1>你好</h1>'
@@ -24,4 +24,12 @@ test('streams decoded HTML across provider and UTF-8 chunk boundaries', async ()
   const result = await readProviderStream(chunks(), part => { streamed += part })
   assert.equal(result.html, expected)
   assert.equal(streamed, expected)
+})
+
+test('collects structured project JSON across split UTF-8 and SSE boundaries', async () => {
+  const modelText = JSON.stringify({ files: { 'src/App.vue': '<template><h1>你好</h1></template>' }, featureDoc: '# 🌱' })
+  const packets = [...modelText].map(content => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\r\n\r\n`).join('') + 'data: [DONE]\r\n\r\n'
+  const bytes = new TextEncoder().encode(packets)
+  async function* chunks() { for (let i = 0; i < bytes.length; i += 3) yield bytes.slice(i, i + 3) }
+  assert.equal(await readProviderText(chunks()), modelText)
 })

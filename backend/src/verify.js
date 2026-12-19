@@ -4,17 +4,51 @@ import { chromium } from 'playwright'
 
 export class CheckError extends Error {}
 let running = false
+const waiting = []
+function aborted(signal) {
+  return signal?.reason instanceof Error ? signal.reason : new DOMException('The operation was aborted', 'AbortError')
+}
+function releaseLock() {
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    while (waiting.length) {
+      const next = waiting.shift()
+      next.signal?.removeEventListener('abort', next.onAbort)
+      if (next.signal?.aborted) { next.reject(aborted(next.signal)); continue }
+      next.resolve(releaseLock())
+      return
+    }
+    running = false
+  }
+}
+function acquire(signal) {
+  if (signal?.aborted) return Promise.reject(aborted(signal))
+  if (!running) { running = true; return Promise.resolve(releaseLock()) }
+  return new Promise((resolve, reject) => {
+    const entry = { signal, resolve, reject, onAbort: null }
+    entry.onAbort = () => {
+      const index = waiting.indexOf(entry)
+      if (index < 0) return
+      waiting.splice(index, 1)
+      reject(aborted(signal))
+    }
+    signal?.addEventListener('abort', entry.onAbort, { once: true })
+    waiting.push(entry)
+  })
+}
 
 export async function verifyApp({ html, steps }, signal) {
   const reviewIssues = reviewGeneratedHtml(html)
   if (reviewIssues.length) throw new CheckError('代码审查未通过：' + reviewIssues.join('；'))
   if (!Array.isArray(steps) || !steps.length || steps.length > 12)
     throw new CheckError('缺少有效的交互验收步骤')
-  if (running) throw new CheckError('验收浏览器正忙，请稍后重试')
-  running = true
+  const release = await acquire(signal)
   let browser, timer
   const close = () => browser?.close().catch(() => {})
   try {
+    signal?.throwIfAborted()
     browser = await chromium.launch({
       ...(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {}),
       timeout: 15000
@@ -99,6 +133,6 @@ export async function verifyApp({ html, steps }, signal) {
     clearTimeout(timer)
     signal?.removeEventListener('abort', close)
     await close()
-    running = false
+    release()
   }
 }

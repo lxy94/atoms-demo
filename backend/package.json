@@ -4,12 +4,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node src/server.js",
-    "migrate": "node src/migrate.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "migrate": "node --env-file-if-exists=.env src/migrate.js",
+    "install:browser": "node scripts/install-browser.js",
     "test": "node --test"
   },
   "dependencies": {
+    "@vitejs/plugin-vue": "6.0.1",
     "pg": "^8.16.3",
-    "playwright": "^1.56.1"
+    "playwright": "^1.56.1",
+    "typescript": "5.9.3",
+    "vite": "7.2.2",
+    "vue": "3.5.24",
+    "vue-tsc": "3.1.3"
   }
 }

@@ -36,9 +36,9 @@ test('global lifetime cap is atomic under concurrent reservations', async () => 
 test('per-IP rolling-hour cap expires at one hour and hashes consistently', async () => {
   const pool = memoryPool(), ipHash = hashIp('203.0.113.9', 'test-salt'), now = new Date('2026-01-01T01:00:00Z')
   assert.equal(hashIp('203.0.113.9', 'test-salt'), ipHash)
-  for (let i = 0; i < 3; i++) assert.equal((await reserveAttempt({ pool, ipHash, now: new Date(now.getTime() - 10 * 60 * 1000) })).ok, true)
-  assert.equal((await reserveAttempt({ pool, ipHash, now })).reason, 'ip')
-  assert.equal((await reserveAttempt({ pool, ipHash, now: new Date(now.getTime() + 60 * 60 * 1000) })).ok, true)
+  for (let i = 0; i < 3; i++) assert.equal((await reserveAttempt({ pool, ipHash, ipLimit: 3, now: new Date(now.getTime() - 10 * 60 * 1000) })).ok, true)
+  assert.equal((await reserveAttempt({ pool, ipHash, ipLimit: 3, now })).reason, 'ip')
+  assert.equal((await reserveAttempt({ pool, ipHash, ipLimit: 3, now: new Date(now.getTime() + 60 * 60 * 1000) })).ok, true)
 })
 
 test('database errors reject reservation instead of allowing an unmetered model call', async () => {

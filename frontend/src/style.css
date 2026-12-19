@@ -37,6 +37,7 @@ body:has(.workspace.expanded){overflow:hidden}
 .edit-source{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;background:#f5f5ff;color:#544acb;padding:6px 10px;border-radius:10px;font-size:12px;overflow-wrap:anywhere}
 .edit-source .el-button,.history-item .el-button{padding:5px;margin:0;font-size:12px}
 .history-copy .source-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#7067ce}
+.history-copy .version-badge{display:inline-block;vertical-align:middle;margin-left:5px;padding:2px 6px;border-radius:999px;background:#efedff;color:#635bff;font-size:10px!important;font-weight:600}
 .history-item{min-width:0;gap:3px}
 .thread-tabs{display:flex;align-items:center;gap:6px;margin:12px 0}
 .thread-tabs button{border:0;background:transparent;color:#676a80;padding:7px 10px;cursor:pointer;border-radius:8px;font-size:12px}
@@ -204,3 +205,9 @@ body:has(.workspace.expanded){overflow:hidden}
 
 
 
+
+.project-preview-title{display:flex;align-items:center;gap:12px;min-width:0}.project-preview-title strong{font-size:12px;color:#5146e0;white-space:nowrap}.project-preview-title span{font-size:11px;color:#777e90;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.project-preview-title .el-button{flex:none}.history-empty{padding:18px 8px;color:#9297a6;font-size:12px}.thread-tabs button:last-child{margin-left:0}@media(max-width:560px){.project-preview-title{gap:6px;flex-wrap:wrap}.project-preview-title span{display:none}.project-preview-title .el-button{margin-left:4px}}
+
+/* Let single-pane views use the full space; keep the rail compact on mobile. */
+.workspace.collapsed:not(.expanded),.workspace.no-preview:not(.expanded),.workspace.preview-collapsed:not(.expanded){grid-template-columns:48px minmax(0,1fr)!important}
+@media(max-width:800px){.workspace.collapsed:not(.expanded),.workspace.no-preview:not(.expanded),.workspace.preview-collapsed:not(.expanded){grid-template-columns:36px minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr)!important}.workspace.collapsed .preview-column{min-height:0;height:100%;max-height:100%;overflow:hidden}}

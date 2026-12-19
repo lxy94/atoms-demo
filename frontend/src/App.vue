@@ -9,7 +9,8 @@ import { securePreviewDocument } from './lib/preview.js'
 import { createWorkspaceStore, VERSION_LIMIT } from './lib/workspace.js'
 
 const store = createWorkspaceStore()
-const quota = ref({ remaining: 20, limit: 20, online: false })
+const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? '/api-proxy' : '')
+const quota = ref({ remaining: 20, limit: 20, online: false, unlimited: false })
 const prompt = ref('')
 const busy = ref(false)
 const stage = ref('')
@@ -17,6 +18,7 @@ const frameKey = ref(0)
 const activeTab = ref('preview')
 const historyOpen = ref(false)
 const sidebarOpen = ref(false)
+const creatingSession = ref(false)
 const collapsed = ref(false)
 const previewCollapsed = ref(false)
 const chatWidth = ref(380)
@@ -40,9 +42,82 @@ const chatPanel = ref(null)
 const workspacePanel = ref(null)
 const draggingDivider = ref(false)
 function showPanel(history) {
+  if (!history) projectPreview.value = null
   collapsed.value = false
   if (isNarrow.value) { mobilePanel.value = 'session'; sidebarOpen.value = false }
   historyOpen.value = history
+}
+function openSessionVersions() {
+  projectPreview.value = null
+  historyTab.value = 'session'
+  collapsed.value = false
+  previewCollapsed.value = false
+  historyOpen.value = true
+  if (isNarrow.value) mobilePanel.value = 'session'
+}
+function openProjectVersions() {
+  projectPreview.value = products.value[0] || null
+  activeTab.value = 'preview'
+  historyTab.value = 'projects'
+  collapsed.value = false
+  previewCollapsed.value = false
+  historyOpen.value = true
+  sidebarOpen.value = false
+  if (isNarrow.value) mobilePanel.value = 'session'
+}
+function exitProjectPreview() {
+  historyTab.value = 'projects'
+  collapsed.value = false
+  historyOpen.value = true
+  if (isNarrow.value) mobilePanel.value = 'session'
+}
+function handlePromptKeydown(event) {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  if (!busy.value) submitPrompt()
+}
+async function startNewSession() {
+  if (busy.value || creatingSession.value) return
+  if (current.value.blank && !prompt.value && !analysisPlan.value) {
+    sidebarOpen.value = false
+    showPanel(false)
+    return
+  }
+  const previous = current.value.id
+  projectPreview.value = null
+  drafts.set(previous, prompt.value)
+  const session = blankSession()
+  versions.value.unshift(session)
+  activeId.value = session.id
+  prompt.value = ''
+  analysisPlan.value = null
+  error.value = ''
+  pauseNotice.value = ''
+  optimizing.value = false
+  activeTab.value = 'preview'
+  previewCollapsed.value = false
+  collapsed.value = false
+  historyOpen.value = false
+  sidebarOpen.value = false
+  mobilePanel.value = 'session'
+  criteria.value = []
+  if (isNarrow.value) mobilePanel.value = 'session'
+
+  const origin = API_BASE
+  if (!origin) return
+  creatingSession.value = true
+  try {
+    const response = await fetch(origin + '/api/sessions', {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: session.id }),
+    })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  } catch {
+    error.value = '新会话初始化失败，请检查网络后再试。'
+  } finally {
+    creatingSession.value = false
+  }
 }
 function showPreview() {
   activeTab.value = 'preview'
@@ -55,8 +130,9 @@ function showPreview() {
   }
 }
 function chooseView(view) {
+  if (view === 'session') projectPreview.value = null
   if (isNarrow.value) {
-    if (view === 'preview' && current.value.blank) return
+    if (view === 'preview' && displayVersion.value.blank) return
     mobilePanel.value = view
     sidebarOpen.value = false
     historyOpen.value = false
@@ -129,23 +205,28 @@ const versions = ref([{ id: 'sample', title: '轻量任务板', prompt: '示例�
 const current = computed(() => versions.value.find(v => v.id === activeId.value) || versions.value[0])
 const demoHistoryRequested = import.meta.env.DEV && new URLSearchParams(window.location.search).get('demo') === 'history'
 const activeId = ref('sample')
-const currentHtml = computed(() => current.value?.html || '')
+// Browsing Project Versions must not switch the active conversation.
+const projectPreview = ref(null)
+const displayVersion = computed(() => projectPreview.value || current.value)
+const currentHtml = computed(() => displayVersion.value?.html || '')
 const previewHtml = computed(() => securePreviewDocument(currentHtml.value))
 
 
 const turns = ref([])
-const historyTab = ref('versions')
+const historyTab = ref('session')
 const syncWarning = ref('')
 const blanks = computed(() => versions.value.filter(v => v.blank))
 const sessions = computed(() => {
   const groups = new Map()
-  for (const turn of turns.value) {
+  for (const turn of turns.value.filter(turn => !demoHistoryRequested || turn.demoOnly)) {
     if (!groups.has(turn.conversation)) groups.set(turn.conversation, [])
     groups.get(turn.conversation).unshift(turn)
   }
   return [...groups.values(), ...blanks.value.map(v => [v])].sort((a,b) => Date.parse(b.at(-1).createdAt) - Date.parse(a.at(-1).createdAt))
 })
+const recentSessions = computed(() => sessions.value.filter(group => !group[0].blank))
 const messages = computed(() => current.value.blank ? [] : sessions.value.find(group => group[0].conversation === current.value.conversation) || [])
+const sessionVersions = computed(() => messages.value)
 const currentTurnId = computed(() => current.value.remoteId || current.value.id)
 const currentTurnIndex = computed(() => messages.value.findIndex(turn => turn.id === currentTurnId.value))
 const latestTurn = computed(() => messages.value.at(-1))
@@ -186,7 +267,7 @@ async function removeSession(group) {
   const conversation = root.conversation
   if (!window.confirm(`删除会话“${shortName(root)}”及其中的应用版本？此操作无法撤销。`)) return
   const wasCurrent = current.value?.conversation === conversation
-  const origin = import.meta.env.VITE_API_BASE_URL
+  const origin = API_BASE
   try {
     if (origin) {
       const response = await fetch(`${origin}/api/sessions/${conversation}`, { method: 'DELETE', headers: authHeaders() })
@@ -210,12 +291,12 @@ async function saveName() {
   savingName.value = true
   const root = editing.value
   try {
-    if (!import.meta.env.VITE_API_BASE_URL) {
+    if (!API_BASE) {
       root.conversationName = draftName.value.trim()
       nameDialog.value.close()
       return
     }
-    const response = await fetch(import.meta.env.VITE_API_BASE_URL + '/api/history/rename', {
+    const response = await fetch(API_BASE + '/api/history/rename', {
       method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversation: root.conversation, name: draftName.value })
     })
@@ -233,6 +314,12 @@ function dayLabel(turn) {
   return day.toDateString() === now.toDateString() ? '昨天' : day.toLocaleDateString('zh-CN')
 }
 function versionNumber(id) { return messages.value.findIndex(t => t.id === id) + 1 }
+function versionNumberFor(version) {
+  const branch = versions.value.filter(item => !item.blank && (item.conversation || item.id) === (version.conversation || version.id))
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+  const index = branch.findIndex(item => item.id === version.id || item.remoteId === version.id || item.id === version.remoteId)
+  return index < 0 ? branch.length || 1 : index + 1
+}
 function isOlderTurn(version) {
   const group = sessions.value.find(item => item[0].conversation === version.conversation)
   if (!group) return false
@@ -249,7 +336,7 @@ function authHeaders() {
   return { Authorization: 'Bearer ' + localStorage.getItem(name) }
 }
 async function syncHistory() {
-  const origin = import.meta.env.VITE_API_BASE_URL
+  const origin = API_BASE
   if (!origin) return
   try {
     const response = await fetch(origin + '/api/history', { headers: authHeaders() })
@@ -282,7 +369,16 @@ async function syncHistory() {
 }
 const model = ref('deepseek')
 const combined = computed(() => prompt.value.trim())
-const products = computed(() => versions.value.filter(v => !v.blank))
+const products = computed(() => {
+  const latestByConversation = new Map()
+  for (const version of versions.value) {
+    if (version.blank || (demoHistoryRequested ? !version.demoOnly : false)) continue
+    const key = version.conversation || version.id
+    const previous = latestByConversation.get(key)
+    if (!previous || Date.parse(version.createdAt) >= Date.parse(previous.createdAt)) latestByConversation.set(key, version)
+  }
+  return [...latestByConversation.values()].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+})
 function blankSession(id = crypto.randomUUID(), title = '', createdAt = new Date().toISOString()) {
   return { id, conversation: id, blank: true, title: '', conversationName: title, createdAt,
     model: 'deepseek', prompt: '', html: '', criteria: [] }
@@ -296,30 +392,44 @@ function load() {
     criteria.value = data.criteria.length ? data.criteria : criteria.value
   }
   if (demoHistoryRequested) {
-    const conversation = `demo-${crypto.randomUUID()}`
     const now = Date.now()
-    const prompts = [
-      ['帮我做一个简洁好用的个人任务看板，可以添加任务，并勾选完成。', '已搭建个人任务看板，支持添加新任务、勾选完成状态，并提供任务概览。'],
-      ['再加两条示例任务，方便我第一次打开时快速体验。', '已加入两条待办示例，页面打开后可直接勾选，体验状态切换。'],
-      ['卡片再清爽一些，手机上也要好操作。', '已调整卡片留白与配色，并优化窄屏布局，保留任务添加和完成交互。'],
+    const calculatorHtml = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>简易计算器</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#172033;font:15px system-ui,sans-serif}.card{max-width:360px;margin:48px auto;padding:24px;background:white;border:1px solid #e5e9f2;border-radius:22px;box-shadow:0 18px 50px #25345b12}h1{font-size:22px;margin:0 0 6px}.hint{color:#8290a5;font-size:13px}.screen{margin:22px 0 14px;padding:18px;background:#f3f4ff;border-radius:14px;text-align:right}.screen small{display:block;color:#71809a;min-height:20px}.screen output{font-size:32px;font-weight:700}.keys{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.keys button{height:48px;border:0;border-radius:12px;background:#f1f3f8;font-size:18px;cursor:pointer}.keys button.op{background:#eeedff;color:#635bff}.keys button.equal{background:#635bff;color:white}.keys button:active{transform:scale(.97)}</style><main class="card"><h1>简易计算器</h1><div class="hint">清晰输入 · 即时计算</div><div class="screen"><small id="expression">准备就绪</small><output id="result">0</output></div><div class="keys">${['AC','±','%','÷','7','8','9','×','4','5','6','−','1','2','3','+','.','0','⌫','='].map(key => `<button type="button" data-key="${key}" class="${['÷','×','−','+'].includes(key) ? 'op ' : ''}${key === '=' ? 'equal' : ''}">${key}</button>`).join('')}</div></main><script>let shown='0',left=null,op=null,replace=false;const out=document.querySelector('#result'),expr=document.querySelector('#expression');function paint(){out.value=shown}document.querySelector('.keys').onclick=e=>{const k=e.target.dataset.key;if(!k)return;if(k==='AC'){shown='0';left=null;op=null;expr.textContent='准备就绪'}else if(k==='⌫'){shown=shown.length>1?shown.slice(0,-1):'0'}else if(k==='±'){shown=String(-Number(shown))}else if(k==='.'){if(replace){shown='0';replace=false}if(!shown.includes('.'))shown+='.'}else if(['+','−','×','÷'].includes(k)){left=Number(shown);op=k;expr.textContent=shown+' '+k;replace=true}else if(k==='='){if(op){const right=Number(shown),result=op==='+'?left+right:op==='−'?left-right:op==='×'?left*right:left/right;expr.textContent=left+' '+op+' '+right+' =';shown=String(Number(result.toFixed(8)));op=null;replace=true}}else if(k==='%'){shown=String(Number(shown)/100)}else if(/^\\d$/.test(k)){shown=replace||shown==='0'?k:shown+k;replace=false}paint()};<\/script></html>`
+    const gameHtml = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>2048小游戏</title><style>*{box-sizing:border-box}body{margin:0;background:#f6f5f1;color:#514b42;font:15px system-ui,sans-serif}.game{max-width:430px;margin:34px auto;padding:22px;background:#fff;border-radius:20px}.top{display:flex;justify-content:space-between;align-items:center}h1{font-size:34px;margin:0}.score{background:#eee9df;padding:8px 14px;border-radius:10px;text-align:center}.score small{display:block;color:#968d7e}.board{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:9px;background:#b9ad9d;border-radius:12px;margin:18px 0}.tile{aspect-ratio:1;border-radius:8px;background:#d9d2c8;display:grid;place-items:center;font-weight:750;font-size:24px}.v2{background:#eee4da}.v4{background:#ede0c8}.v8{background:#f2b179;color:white}.v16{background:#f59563;color:white}.buttons{display:flex;gap:8px}.buttons button{border:0;border-radius:10px;padding:10px 14px;background:#635bff;color:white;cursor:pointer}.note{font-size:12px;color:#898174}</style><main class="game"><div class="top"><div><h1>2048</h1><span class="note">方向键或按钮滑动</span></div><div class="score"><small>分数</small><b id="score">0</b></div></div><div class="board" id="board"></div><div class="buttons"><button data-move="left">←</button><button data-move="up">↑</button><button data-move="down">↓</button><button data-move="right">→</button><button id="restart">重新开始</button></div><p class="note">使用方向键合并相同数字，挑战 2048。</p></main><script>let cells=[2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],score=0;const board=document.querySelector('#board');function draw(){board.innerHTML=cells.map(v=>'<div class="tile '+(v?'v'+v:'')+'">'+(v||'')+'</div>').join('');document.querySelector('#score').textContent=score}function move(dir){let next=cells.slice();for(let n=0;n<4;n++){let ids=Array.from({length:4},(_,i)=>dir==='left'?n*4+i:dir==='right'?n*4+3-i:dir==='up'?i*4+n:(3-i)*4+n);let a=ids.map(i=>cells[i]).filter(Boolean),b=[];for(let i=0;i<a.length;i++){if(a[i]===a[i+1]){b.push(a[i]*2);score+=a[i]*2;i++}else b.push(a[i])}while(b.length<4)b.push(0);ids.forEach((id,i)=>next[id]=b[i])}if(next.some((v,i)=>v!==cells[i])){cells=next;const empty=cells.findIndex(v=>!v);if(empty>=0)cells[empty]=2}draw()}document.addEventListener('keydown',e=>{const d={ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down'}[e.key];if(d){e.preventDefault();move(d)}});document.querySelector('.buttons').onclick=e=>{if(e.target.id==='restart'){cells=[2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];score=0;draw()}if(e.target.dataset.move)move(e.target.dataset.move)};draw();<\/script></html>`
+    const histories = [
+      { name: '个人任务看板', html: sampleHtml, prompts: [
+        ['帮我做一个简洁好用的个人任务看板，可以添加任务，并勾选完成。', '已搭建个人任务看板，支持添加任务和勾选完成。'],
+        ['增加任务数量统计和待办筛选。', '新增总数统计与待办筛选，任务操作保持不变。'],
+        ['加入任务优先级标签。', '为任务加入优先级标记，列表信息更清楚。'],
+        ['调整为更适合手机的布局。', '优化窄屏卡片宽度和操作间距，保留原有交互。'],
+      ], minutes: [42, 30, 18, 6] },
+      { name: '简易计算器', html: calculatorHtml, prompts: [
+        ['生成一个简洁的计算器页面。', '已创建计算器，支持数字输入、四则运算、清除和退格。'],
+        ['优化按键布局和结果显示。', '调整了按键分组、结果区域和窄屏间距。'],
+      ], minutes: [24, 12] },
+      { name: '2048小游戏', html: gameHtml, prompts: [
+        ['生成一个可以用键盘和按钮玩的2048小游戏。', '已生成2048棋盘，支持方向键、屏幕按钮、数字合并和重新开始。'],
+      ], minutes: [3] },
     ]
-    const demoTurns = prompts.map(([prompt, reply], index) => {
-      const id = `demo-${crypto.randomUUID()}`
-      return {
-        id, conversation, conversationName: '个人任务看板', title: '个人任务看板',
-        prompt, reply, html: sampleHtml, model: 'deepseek', sample: false, demoOnly: true,
-        parentId: index ? null : undefined,
-        createdAt: new Date(now - (2 - index) * 5 * 60_000).toISOString(),
-        criteria: criteria.value.map(item => ({ ...item, checked: false })),
-        verification: { count: 3 + (index ? 1 : 0), interactive: true },
-      }
-    })
-    demoTurns[1].parentId = demoTurns[0].id
-    demoTurns[2].parentId = demoTurns[1].id
+    const demoTurns = []
+    for (const session of histories) {
+      const conversation = `demo-${crypto.randomUUID()}`
+      let parentId
+      session.prompts.forEach(([prompt, reply], index) => {
+        const id = `demo-${crypto.randomUUID()}`
+        const createdAt = new Date(now - session.minutes[index] * 60_000).toISOString()
+        demoTurns.push({ id, conversation, conversationName: session.name, title: session.name,
+          prompt, reply, html: session.html, model: 'deepseek', sample: false, demoOnly: true,
+          ...(parentId ? { parentId } : {}), createdAt,
+          criteria: criteria.value.map(item => ({ ...item, checked: false })),
+          verification: { count: session.name === '2048小游戏' ? 4 : 3, interactive: true } })
+        parentId = id
+      })
+    }
     turns.value.unshift(...demoTurns.toReversed())
     versions.value.unshift(...demoTurns.toReversed())
-    activeId.value = demoTurns[2].id
-    criteria.value = demoTurns[2].criteria
+    const activeDemo = demoTurns.findLast(turn => turn.conversationName === '个人任务看板')
+    activeId.value = activeDemo.id
+    criteria.value = activeDemo.criteria
   }
 }
 function persist() {
@@ -340,6 +450,7 @@ const sourceLabel = computed(() => {
   return '本地版 · ' + formatTime(item.createdAt)
 })
 function selectVersion(version) {
+  projectPreview.value = null
   pauseNotice.value = ''
   optimizing.value = false
   const previous = current.value.id
@@ -358,6 +469,16 @@ function selectVersion(version) {
   activeId.value = version.id
   const selected = versions.value.find(v => v.id === version.id) || version
   if (selected.criteria) criteria.value = selected.criteria
+  frameKey.value++
+}
+function previewProjectVersion(version) {
+  projectPreview.value = version
+  activeTab.value = 'preview'
+  previewCollapsed.value = false
+  collapsed.value = !isNarrow.value
+  historyOpen.value = false
+  sidebarOpen.value = false
+  if (isNarrow.value) mobilePanel.value = 'preview'
   frameKey.value++
 }
 const promptInput = ref(null)
@@ -386,7 +507,7 @@ function restoreVersion(version) {
   addVersion(restored)
 }
 async function refreshQuota() {
-  const origin = import.meta.env.VITE_API_BASE_URL
+  const origin = API_BASE
   if (!origin) return
   const sequence = ++quotaSequence
   try {
@@ -412,16 +533,17 @@ function editFailure() {
 async function generate(retry = false) {
   const source = current.value
   const text = combined.value
-  const origin = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://127.0.0.1:10000' : '')
+  const origin = API_BASE
   const useSource = !source.blank && (!source.sample || optimizing.value)
+  const sourceHtml = useSource && !source.files ? source.html : ''
   const previousCriteria = criteria.value.map(c => c.text)
   const previous = failed.value?.payload
-  const reuse = previous && previous.prompt === text && previous.currentHtml === (useSource ? source.html : '')
+  const reuse = previous && previous.prompt === text && previous.currentHtml === sourceHtml
   if (busy.value || !text || text.length > 3000) return
   if (retry === true && !reuse) return
-  if (!reuse && quota.value.remaining <= 0) return
+  if (!reuse && !quota.value.unlimited && quota.value.remaining <= 0) return
   if (!analysisPlan.value && retry !== true) {
-    if (!origin) { showFailure(source, { requestKey: crypto.randomUUID(), prompt: text, currentHtml: useSource ? source.html : '' }, '当前没有配置生成服务地址，暂时无法进行需求分析。', false); return }
+    if (!origin) { showFailure(source, { requestKey: crypto.randomUUID(), prompt: text, currentHtml: sourceHtml }, '当前没有配置生成服务地址，暂时无法进行需求分析。', false); return }
     busy.value = true
     stage.value = '需求分析师正在拆解功能点…'
     error.value = ''
@@ -432,7 +554,7 @@ async function generate(retry = false) {
       const response = await fetch(`${origin}/api/analyze`, { method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: text }), signal: analysisController.signal })
       const data = await response.json().catch(() => ({}))
       if (Number.isFinite(data.remaining)) quota.value.remaining = data.remaining
-      if (!response.ok) throw new Error(data.message || '需求分析失败，请重试。')
+      if (!response.ok) throw new Error((data.message || '需求分析失败，请重试。') + (data.requestId ? `（请求编号：${data.requestId}）` : ''))
       if (current.value.id !== source.id || combined.value !== text) return
       analysisPlan.value = data.plan
     } catch (e) { if (analysisExpired) error.value = '需求分析超时，请重试。'; else if (e.name !== 'AbortError') error.value = e.message || '需求分析失败，请重试。' }
@@ -443,9 +565,9 @@ async function generate(retry = false) {
     requestKey: crypto.randomUUID(), prompt: text, model: model.value,
     sessionId: source.blank ? source.id : undefined,
     parentId: source.conversation && !source.blank ? source.remoteId || source.id : undefined,
-    currentHtml: useSource ? source.html : '', previousCriteria: useSource ? previousCriteria : [],
+    currentHtml: sourceHtml, previousCriteria: useSource ? previousCriteria : [],
     confirmedFeatures: analysisPlan.value?.features?.filter(item => item.selected).map(({ id, title, description }) => ({ id, title, description })) || [],
-    designPlan: analysisPlan.value ? { template: 'fullstack-shadcn', modules: analysisPlan.value.modules, decisions: analysisPlan.value.decisions, fileTree: analysisPlan.value.fileTree } : null
+    ...(analysisPlan.value ? { designPlan: { template: analysisPlan.value.template, modules: analysisPlan.value.modules, decisions: analysisPlan.value.decisions, fileTree: analysisPlan.value.fileTree } } : {})
   }
   delete failures.value[source.id]
   if (!origin) {
@@ -462,6 +584,7 @@ async function generate(retry = false) {
   let savedVersion
   let html
   let failure
+  let diagnosticId
   error.value = ''
   busy.value = true
   stage.value = retry === true ? '正在重试并复测…' : '正在按确认的功能方案生成页面…'
@@ -481,8 +604,9 @@ async function generate(retry = false) {
     if (!response.ok) {
       const body = await response.json().catch(() => ({}))
       retryable = ![400, 401, 403, 404].includes(response.status) && !['quota_exhausted','model_unconfigured'].includes(body.code)
-      if (response.status === 429) throw new Error(body.code === 'quota_exhausted' ? '体验额度已用完。' : '本小时生成次数已达上限，请稍后重试。')
-      throw new Error(body.message || '生成服务暂时不可用，请稍后重试。')
+      const requestLabel = body.requestId ? `（请求编号：${body.requestId}）` : ''
+      if (response.status === 429) throw new Error((body.code === 'quota_exhausted' ? '体验额度已用完。' : '本小时生成次数已达上限，请稍后重试。') + requestLabel)
+      throw new Error((body.message || '生成服务暂时不可用，请稍后重试。') + requestLabel)
     }
     await consumeSseStream(response.body, (type, data) => {
       if (!isCurrent() || html || failure) return
@@ -492,6 +616,7 @@ async function generate(retry = false) {
         stage.value = data.stage || '正在生成…'
         if (data.requestId) {
           request.id = data.requestId
+          diagnosticId = data.requestId
           if (pausing.value) sendPause(request)
         }
       }
@@ -499,12 +624,16 @@ async function generate(retry = false) {
       if (type === 'criteria' && Array.isArray(data.items)) {
         pendingCriteria = data.items.map(text => ({ text, checked: false }))
       }
-      if (type === 'error') failure = data.message || '生成失败。'
+      if (type === 'error') {
+        failure = data.message || '生成失败。'
+        diagnosticId = data.requestId || diagnosticId
+        if (data.retryable === false) retryable = false
+      }
       if (type === 'done' && typeof data.html === 'string' && data.html.trim()) { html = data.html; savedVersion = data.version }
     }, request.signal)
     if (timedOut) throw new Error('生成超时')
     if (!isCurrent() || current.value.id !== source.id) return
-    if (!html) throw new Error(failure || '生成中断，已保留原页面，请重试。')
+    if (!html) throw new Error((failure || '生成中断，已保留原页面，请重试。') + (diagnosticId ? `（请求编号：${diagnosticId}）` : ''))
     if (savedVersion && !turns.value.some(t => t.id === savedVersion.id)) turns.value.unshift(savedVersion)
     const version = savedVersion || {
       id: crypto.randomUUID(), title: text.slice(0, 34), prompt: text,
@@ -554,7 +683,7 @@ function acknowledgePause(request) {
 }
 async function sendPause(request) {
   try {
-    const response = await fetch(import.meta.env.VITE_API_BASE_URL + '/api/generate/pause', {
+    const response = await fetch(API_BASE + '/api/generate/pause', {
       method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ requestId: request.id }), signal: AbortSignal.timeout(10000)
     })
@@ -612,37 +741,40 @@ onUnmounted(() => {
     </dialog>
     <header class="topbar">
       <div class="brand"><button class="sidebar-toggle" :aria-label="sidebarOpen ? '收起会话侧栏' : '展开会话侧栏'" @click="sidebarOpen = !sidebarOpen">☰</button><span class="brand-mark"><el-icon><MagicStick /></el-icon></span><span class="brand-name">atoms<span class="brand-dot">.</span></span><span class="brand-divider"></span><span class="workspace-label">Builder workspace</span></div>
-      <div v-if="!current.blank" class="workspace-view-switch" role="group" aria-label="会话与预览视图"><button :class="{ active: isNarrow ? mobilePanel === 'session' : previewCollapsed }" :aria-pressed="isNarrow ? mobilePanel === 'session' : previewCollapsed" @click="chooseView('session')">会话</button><button :class="{ active: isNarrow ? mobilePanel === 'preview' : collapsed }" :aria-pressed="isNarrow ? mobilePanel === 'preview' : collapsed" @click="chooseView('preview')">预览</button></div>
-      <div class="top-actions"><el-tag class="private-tag" effect="plain" round>免登录体验</el-tag><div class="quota-pill" data-testid="quota-indicator"><span class="status-dot" :class="{ online: quota.online }"></span><span>{{ quota.online ? `剩余 ${quota.remaining}/${quota.limit} 次模型调用` : '示例模式' }}</span></div><el-button class="icon-button" circle aria-label="设置"><el-icon><Setting /></el-icon></el-button><el-avatar :size="32" class="user-avatar">B</el-avatar></div>
+      <div v-if="!displayVersion.blank && !projectPreview" class="workspace-view-switch" role="group" aria-label="会话与预览视图"><button :class="{ active: isNarrow ? mobilePanel === 'session' : previewCollapsed }" :aria-pressed="isNarrow ? mobilePanel === 'session' : previewCollapsed" @click="chooseView('session')">会话</button><button :class="{ active: isNarrow ? mobilePanel === 'preview' : collapsed }" :aria-pressed="isNarrow ? mobilePanel === 'preview' : collapsed" @click="chooseView('preview')">预览</button></div>
+      <div class="top-actions"><el-tag class="private-tag" effect="plain" round>免登录体验</el-tag><div class="quota-pill" data-testid="quota-indicator"><span class="status-dot" :class="{ online: quota.online }"></span><span>{{ quota.online ? (quota.unlimited ? '当前 IP 白名单 · 不限额' : `剩余 ${quota.remaining}/${quota.limit} 次模型调用`) : '示例模式' }}</span></div><el-button class="icon-button" circle aria-label="设置"><el-icon><Setting /></el-icon></el-button><el-avatar :size="32" class="user-avatar">B</el-avatar></div>
     </header>
 
     <el-drawer v-model="sidebarOpen" class="atoms-sidebar-drawer" :size="isNarrow ? 'min(86vw, 300px)' : '280px'" direction="ltr" :with-header="false" :modal="true" :append-to-body="true">
       <aside class="session-sidebar">
         <div class="sidebar-brand"><span class="brand-mark"><el-icon><MagicStick /></el-icon></span><strong>Atoms</strong><button aria-label="收起侧栏" @click="sidebarOpen = false">‹</button></div>
         <div class="sidebar-account"><el-avatar :size="24" class="user-avatar">B</el-avatar><span>Builder workspace</span><span>⌄</span></div>
-        <button class="sidebar-nav" :class="{ active: !historyOpen }" :aria-current="!historyOpen ? 'page' : undefined" @click="sidebarOpen = false; showPanel(false)"><el-icon><Monitor /></el-icon> 首页</button>
-        <button class="sidebar-nav" :class="{ active: historyOpen }" :aria-current="historyOpen ? 'page' : undefined" @click="historyTab = 'versions'; showPanel(true); sidebarOpen = false"><el-icon><Files /></el-icon> 项目版本</button>
+        <button class="sidebar-nav" :class="{ active: current.blank && !historyOpen }" :aria-current="current.blank && !historyOpen ? 'page' : undefined" :disabled="creatingSession" @click="startNewSession"><el-icon><Monitor /></el-icon> 新会话</button>
+        <button class="sidebar-nav" :class="{ active: historyOpen && historyTab === 'projects' || Boolean(projectPreview) }" :aria-current="historyOpen && historyTab === 'projects' || projectPreview ? 'page' : undefined" @click="openProjectVersions()"><el-icon><Files /></el-icon> 项目版本</button>
         <div class="sidebar-section-label">最近</div>
         <div class="sidebar-sessions">
-          <button v-for="group in sessions" :key="group[0].conversation" class="sidebar-session" :class="{ selected: group[0].conversation === current.conversation }" :title="fullName(group[0])" @click="openSession(group); sidebarOpen = false" @contextmenu="openSessionMenu($event, group)">
+          <button v-for="group in recentSessions" :key="group[0].conversation" class="sidebar-session" :class="{ selected: group[0].conversation === current.conversation }" :title="fullName(group[0])" @click="openSession(group); sidebarOpen = false" @contextmenu="openSessionMenu($event, group)">
             <span class="sidebar-session-icon">◷</span><span>{{ shortName(group[0]) }}</span><small>{{ group[0].blank ? '' : `V${group.length}` }}</small>
           </button>
-          <p v-if="!sessions.length" class="sidebar-empty">开始生成应用后，会话会显示在这里</p>
+          <p v-if="!recentSessions.length" class="sidebar-empty">开始生成应用后，会话会显示在这里</p>
         </div>
       </aside>
     </el-drawer>
-    <section ref="workspacePanel" class="workspace" :class="{ collapsed, expanded, 'preview-collapsed': previewCollapsed, 'no-preview': current.blank, 'mobile-session-mode': mobilePanel === 'session', 'mobile-preview-mode': mobilePanel === 'preview', 'resizing-panes': draggingDivider }" :style="{ '--chat-width': `${chatWidth}px` }">
+    <section ref="workspacePanel" class="workspace" :class="{ collapsed, expanded, 'preview-collapsed': previewCollapsed, 'no-preview': displayVersion.blank, 'mobile-session-mode': mobilePanel === 'session', 'mobile-preview-mode': mobilePanel === 'preview', 'resizing-panes': draggingDivider }" :style="{ '--chat-width': `${chatWidth}px` }">
       <aside class="left-rail">
-        <button class="rail-item" :class="{ active: !collapsed && !historyOpen }" @click="showPanel(false)" aria-label="工作区"><el-icon><Monitor /></el-icon></button><button class="rail-item" aria-label="历史" title="会话与版本历史" :class="{ active: !collapsed && historyOpen }" @click="showPanel(true)"><el-icon><Clock /></el-icon></button><div class="rail-spacer"></div><button class="rail-item" aria-label="查看代码" @click="activeTab = 'code'; previewPanel?.scrollIntoView()"><el-icon><Files /></el-icon></button>
+        <button class="rail-item" :class="{ active: !collapsed && !historyOpen && !projectPreview }" @click="showPanel(false)" aria-label="工作区"><el-icon><Monitor /></el-icon></button><button class="rail-item" aria-label="历史" title="本会话版本" :class="{ active: !collapsed && historyOpen && historyTab === 'session' }" @click="openSessionVersions()"><el-icon><Clock /></el-icon></button><div class="rail-spacer"></div><button v-if="!projectPreview" class="rail-item" aria-label="查看代码" @click="activeTab = 'code'; previewPanel?.scrollIntoView()"><el-icon><Files /></el-icon></button>
       </aside>
-      <section v-show="!collapsed && historyOpen" class="chat-column history-panel"><div class="history-heading"><strong>历史记录</strong><el-button text @click="showPanel(false)">返回工作区</el-button></div>
+      <section v-show="!collapsed && historyOpen" class="chat-column history-panel"><div class="history-heading"><strong>{{ historyTab === 'session' ? '本会话版本' : '项目版本' }}</strong><el-button text @click="showPanel(false)">返回工作区</el-button></div>
         <div class="thread-tabs">
-          <button class="chosen">应用版本 {{ products.length }}</button>
+          <button :class="{ chosen: historyTab === 'session' }" @click="openSessionVersions()">本会话版本 {{ sessionVersions.length }}</button>
+          <button :class="{ chosen: historyTab === 'projects' }" @click="openProjectVersions()">项目版本 {{ products.length }}</button>
         </div>
         <p v-if="syncWarning">{{ syncWarning }}</p>
-        <div class="history-list"><div v-for="version in products" :key="version.id" class="history-item" :class="{ active: activeId === version.id }" ><button class="version-select" :disabled="busy" @click="selectVersion(version)"><span class="history-indicator"></span><span class="history-copy"><strong>{{ version.title }}</strong><small>{{ version.sample ? '示例版本' : formatTime(version.createdAt) }}</small><small v-if="version.parentTitle" class="source-title">基于 {{ version.parentTitle }}</small></span></button>
-          <el-button text type="primary" :disabled="busy" @click="improve(version)">继续优化</el-button>
-          <el-button :disabled="busy" v-if="!version.sample" text class="restore-button" @click.stop="restoreVersion(version)">恢复</el-button></div></div></section>
+        <div v-if="historyTab === 'session'" class="history-list">
+          <p v-if="!sessionVersions.length" class="history-empty">当前会话还没有生成应用版本。</p>
+          <div v-for="(version, index) in sessionVersions" :key="version.id" class="history-item" :class="{ active: !projectPreview && (current.remoteId || current.id) === version.id }"><button class="version-select" :disabled="busy" @click="selectVersion(version); showPanel(false)"><span class="history-indicator"></span><span class="history-copy"><strong>{{ version.title }} <small class="version-badge">V{{ index + 1 }}</small></strong><small>{{ version.sample ? '示例版本' : formatTime(version.createdAt) }}</small></span></button><el-button v-if="!version.sample && !version.blank" text class="restore-button" :disabled="busy" @click="improve(version, false, true)">继续优化</el-button></div>
+        </div>
+        <div v-else class="history-list"><p v-if="!products.length" class="history-empty">生成应用后，每个会话的最新版本会显示在这里。</p><div v-for="version in products" :key="version.id" class="history-item" :class="{ active: projectPreview?.id === version.id }"><button class="version-select" :disabled="busy" @click="previewProjectVersion(version)"><span class="history-indicator"></span><span class="history-copy"><strong>{{ version.title }} <small v-if="!version.sample" class="version-badge">V{{ versionNumberFor(version) }}</small></strong><small>{{ version.sample ? '示例版本' : formatTime(version.createdAt) }}</small></span></button></div></div></section>
       <section ref="chatPanel" v-show="!collapsed && !historyOpen" class="chat-column">
         <div class="panel-heading" v-if="optimizing || messages.length"><div v-if="optimizing" class="optimization-heading"><div>继续优化 · {{ sourceLabel }}</div><h1 :title="current.title">{{ current.title }}</h1></div><div v-else-if="messages.length" class="chat-heading">
           <button :title="fullName(messages[0] || current)" @click="editName(messages[0] || current)">{{ shortName(messages[0] || current) }} ✎</button><el-tag v-if="current.demoOnly" class="demo-history-tag" effect="plain" round>本地演示 · 不保存</el-tag>
@@ -666,11 +798,11 @@ onUnmounted(() => {
             </article>
           </div>
           <section v-if="analysisPlan" class="analysis-plan" aria-label="需求分析与功能确认">
-            <div class="analysis-plan-head"><strong>{{ analysisPlan.confirmed ? '功能清单已确认' : '需求分析 · 请确认要实现的功能' }}</strong><span>模板：fullstack-shadcn（Vue + TypeScript 适配版）</span></div>
+            <div class="analysis-plan-head"><strong>{{ analysisPlan.confirmed ? '功能清单已确认' : '需求分析 · 请确认要实现的功能' }}</strong><span>模板：{{ analysisPlan.template }}</span></div>
             <label v-for="feature in analysisPlan.features" :key="feature.id" class="analysis-feature"><input v-model="feature.selected" :disabled="analysisPlan.confirmed" type="checkbox"><span><strong>{{ feature.title }}</strong><small>{{ feature.description }}</small></span></label>
             <details class="design-preview"><summary>查看架构设计与文件计划</summary><p><b>模块：</b>{{ analysisPlan.modules.join(' · ') }}</p><p><b>技术决策：</b>{{ analysisPlan.decisions.join(' · ') }}</p><pre>{{ analysisPlan.fileTree.join('\n') }}</pre></details>
             <p class="quota-explainer">需求分析消耗 1 次模型额度；确认后生成、修复也会按实际模型调用计入额度。</p>
-            <el-button v-if="!analysisPlan.confirmed" type="primary" :disabled="busy || !analysisPlan.features.some(item => item.selected) || !quota.remaining" @click="submitPrompt">确认功能并开始构建</el-button>
+            <el-button v-if="!analysisPlan.confirmed" type="primary" :disabled="busy || !analysisPlan.features.some(item => item.selected) || (!quota.remaining && !quota.unlimited)" @click="submitPrompt">确认功能并开始构建</el-button>
             <span v-else class="workflow-progress">方案已确认 · 正在依次生成与验收</span>
           </section>
           <div v-if="isOldVersion && !optimizing" class="old-version-choice" role="status">
@@ -679,7 +811,7 @@ onUnmounted(() => {
           </div>
           <div v-if="optimizing || (!current.sample && !current.blank && !isOldVersion)" class="edit-source">
             <span>基于「{{ current.title }}」{{ sourceLabel }} 生成新版本</span>
-            <el-button text type="primary" :disabled="busy" @click="historyTab = 'versions'; showPanel(true)">切换版本</el-button>
+            <el-button text type="primary" :disabled="busy" @click="openSessionVersions()">切换版本</el-button>
           </div>
           <p v-if="pauseNotice" role="status" class="batch-note">{{ pauseNotice }}</p>
           <div v-if="busy" class="generating-status"><span class="loading-orb"></span><span>{{ stage || '正在构建你的应用…' }}</span></div>
@@ -695,11 +827,11 @@ onUnmounted(() => {
           </div>
           <div class="composer">
           <div class="prompt-label"><span>{{ (current.sample && !optimizing) || current.blank ? '描述你的应用' : '希望如何优化？' }}</span><span class="char-count">{{ combined.length }} / 3000</span></div>
-          <el-input ref="promptInput" :disabled="busy" v-model="prompt" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="2" maxlength="3000" resize="none" :placeholder="(current.sample && !optimizing) || current.blank ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
+          <el-input ref="promptInput" :disabled="busy" v-model="prompt" @keydown="handlePromptKeydown" data-testid="prompt-input" class="prompt-input" type="textarea" :rows="2" maxlength="3000" resize="none" :placeholder="(current.sample && !optimizing) || current.blank ? '描述想做的应用…' : '例如：保留现有功能，增加深色模式…'" />
           <div class="composer-footer">
-            <div class="model-choice"><select v-model="model" aria-label="会话模型" :disabled="busy"><option value="deepseek">DeepSeek</option></select><small title="需求分析、代码生成和自动修复均按实际模型调用计入额度">DeepSeek · 各阶段按调用计额</small></div>
+            <div class="model-choice"><select v-model="model" aria-label="会话模型" :disabled="busy"><option value="deepseek">DeepSeek</option></select><small title="需求分析、代码生成和自动修复均按实际模型调用计入额度">{{ quota.unlimited ? '白名单不限平台额度 · API 使用仍可能计费' : 'DeepSeek · 各阶段按调用计额' }}</small></div>
             <el-button v-if="busy" class="send-button composer-send stop-button" circle :disabled="pausing || saving" :aria-label="saving ? '正在保存' : '暂停生成'" @click="pause">{{ saving ? '…' : 'Ⅱ' }}</el-button>
-            <el-button v-else type="primary" class="send-button composer-send" circle :disabled="!combined || combined.length > 3000 || !quota.remaining" :aria-label="analysisPlan && !analysisPlan.confirmed ? '确认功能并开始构建' : analysisPlan?.confirmed ? '开始生成代码' : '开始需求分析'" @click="submitPrompt"><el-icon><ArrowUp /></el-icon></el-button>
+            <el-button v-else type="primary" class="send-button composer-send" circle :disabled="!combined || combined.length > 3000 || (!quota.remaining && !quota.unlimited)" :aria-label="analysisPlan && !analysisPlan.confirmed ? '确认功能并开始构建' : analysisPlan?.confirmed ? '开始生成代码' : '开始需求分析'" @click="submitPrompt"><el-icon><ArrowUp /></el-icon></el-button>
           </div>
           </div>
         </div>
@@ -710,16 +842,16 @@ onUnmounted(() => {
         <button role="menuitem" class="danger" @click="removeSession(sessionMenu.group)">⌫ 删除会话</button>
       </div>
 
-      <div v-if="!current.blank && !previewCollapsed && !collapsed && !historyOpen" class="pane-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整会话与预览宽度" :aria-valuenow="chatWidth" aria-valuemin="300" aria-valuemax="720" tabindex="0" @pointerdown="startResize" @pointermove="moveResize" @pointerup="stopResize" @pointercancel="stopResize" @keydown.left.prevent="resizeWithKeyboard(-24)" @keydown.right.prevent="resizeWithKeyboard(24)"><span></span></div>
-      <section v-if="!current.blank" v-show="!previewCollapsed" ref="previewPanel" class="preview-column" data-testid="preview-panel">
-        <div class="preview-toolbar"><div class="preview-tabs"><button :class="{ selected: activeTab === 'preview' }" @click="activeTab = 'preview'"><el-icon><VideoPlay /></el-icon> 预览</button><button :class="{ selected: activeTab === 'code' }" @click="activeTab = 'code'"><el-icon><Document /></el-icon> 代码</button></div><div class="preview-actions"><el-button text @click="expanded = !expanded">{{ expanded ? '退出全屏' : '全屏' }}</el-button><span v-if="activeTab === 'preview'" class="live-label"><i></i> LIVE PREVIEW</span><el-button text class="toolbar-button" @click="frameKey++"><el-icon><Refresh /></el-icon></el-button><el-button text class="toolbar-button" title="下载当前版本前后端 ZIP" @click="downloadProject(current)"><el-icon><Download /></el-icon></el-button></div></div>
-        <ProjectExplorer v-if="activeTab === 'code' && !current.blank" :version="current" />
-        <div class="canvas-wrap" v-else-if="!current.blank">
+      <div v-if="!displayVersion.blank && !projectPreview && !previewCollapsed && !collapsed && !historyOpen" class="pane-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整会话与预览宽度" :aria-valuenow="chatWidth" aria-valuemin="300" aria-valuemax="720" tabindex="0" @pointerdown="startResize" @pointermove="moveResize" @pointerup="stopResize" @pointercancel="stopResize" @keydown.left.prevent="resizeWithKeyboard(-24)" @keydown.right.prevent="resizeWithKeyboard(24)"><span></span></div>
+      <section v-if="!displayVersion.blank" v-show="!previewCollapsed" ref="previewPanel" class="preview-column" data-testid="preview-panel">
+        <div class="preview-toolbar"><div v-if="projectPreview" class="project-preview-title"><strong>项目版本 · 只读预览</strong><span>{{ projectPreview.title }} · V{{ versionNumberFor(projectPreview) }}</span><el-button text type="primary" @click="exitProjectPreview">返回项目版本</el-button></div><div v-else class="preview-tabs"><button :class="{ selected: activeTab === 'preview' }" @click="activeTab = 'preview'"><el-icon><VideoPlay /></el-icon> 预览</button><button :class="{ selected: activeTab === 'code' }" @click="activeTab = 'code'"><el-icon><Document /></el-icon> 代码</button></div><div class="preview-actions"><el-button v-if="!projectPreview" text @click="expanded = !expanded">{{ expanded ? '退出全屏' : '全屏' }}</el-button><span v-if="activeTab === 'preview'" class="live-label"><i></i> {{ projectPreview ? 'PROJECT PREVIEW' : 'LIVE PREVIEW' }}</span><el-button text class="toolbar-button" @click="frameKey++"><el-icon><Refresh /></el-icon></el-button><el-button v-if="!projectPreview" text class="toolbar-button" title="下载当前版本前端工程 ZIP" @click="downloadProject(displayVersion)"><el-icon><Download /></el-icon></el-button></div></div>
+        <ProjectExplorer v-if="activeTab === 'code' && !displayVersion.blank" :version="displayVersion" />
+        <div class="canvas-wrap" v-else-if="!displayVersion.blank">
           <div class="browser-bar"><div class="traffic-lights"><i></i><i></i><i></i></div><div class="address-bar"><el-icon><Monitor /></el-icon><span>preview.atoms.dev</span></div><div class="browser-spacer"></div></div>
           <div v-if="activeTab === 'preview'" v-fit-preview class="iframe-wrap"><iframe tabindex="0" @load="focusPreview" :style="{ zoom: previewScale, width: (100 / previewScale) + '%', height: (100 / previewScale) + '%' }" :key="frameKey" class="app-frame" :srcdoc="previewHtml" sandbox="allow-scripts" title="生成应用预览" /></div>
 
         </div>
-        <div v-else class="empty-canvas" aria-label="空白预览"></div><div v-if="!current.blank && activeTab === 'preview'" class="preview-footer"><div class="preview-title"><span class="app-icon"><el-icon><Monitor /></el-icon></span><div><strong>{{ current?.title || '轻量任务板' }}</strong><small>{{ current?.sample ? '示例应用 · 可交互' : 'AI 生成 · 版本快照' }}</small></div></div><div class="preview-footer-actions"><span class="viewport-label"><el-icon><Monitor /></el-icon> Desktop</span><el-button text class="toolbar-button" @click="copyPrompt(current?.prompt || '')"><el-icon><CopyDocument /></el-icon></el-button></div></div>
+        <div v-else class="empty-canvas" aria-label="空白预览"></div><div v-if="!displayVersion.blank && activeTab === 'preview' && !projectPreview" class="preview-footer"><div class="preview-title"><span class="app-icon"><el-icon><Monitor /></el-icon></span><div><strong>{{ displayVersion?.title || '轻量任务板' }}</strong><small>{{ displayVersion?.sample ? '示例应用 · 可交互' : 'AI 生成 · 版本快照' }}</small></div></div><div class="preview-footer-actions"><span class="viewport-label"><el-icon><Monitor /></el-icon> Desktop</span><el-button text class="toolbar-button" @click="copyPrompt(displayVersion?.prompt || '')"><el-icon><CopyDocument /></el-icon></el-button></div></div>
       </section>
     </section>
     <footer class="statusbar"><span><i class="status-dot online"></i> All systems operational</span><span>Made for builders <b>✳</b></span><span>Vue · Vite · DeepSeek</span></footer>

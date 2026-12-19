@@ -25,10 +25,31 @@ export function projectFiles(version) {
       dependencies: { vue: '^3.5.24' },
       devDependencies: { vite: '^7.2.2', '@vitejs/plugin-vue': '^6.0.1', typescript: '^5.9.3', 'vue-tsc': '^3.1.3' }
     }, null, 2),
-    'vite.config.js': "import { defineConfig } from 'vite'\nimport vue from '@vitejs/plugin-vue'\n\nexport default defineConfig({ base: './', plugins: [vue()] })\n",
+    'vite.config.js': "import { defineConfig } from 'vite'\nimport vue from '@vitejs/plugin-vue'\n\nexport default defineConfig({ base: './', plugins: [vue()], build: { modulePreload: { polyfill: false } } })\n",
     'tsconfig.json': JSON.stringify({ compilerOptions: { target: 'ES2022', useDefineForClassFields: true, module: 'ESNext', moduleResolution: 'Bundler', strict: true, jsx: 'preserve', resolveJsonModule: true, isolatedModules: true, esModuleInterop: true, lib: ['ES2022', 'DOM', 'DOM.Iterable'], skipLibCheck: true, noEmit: true, types: ['vite/client'] }, include: ['src/**/*.ts', 'src/**/*.vue'] }, null, 2),
     'src/vite-env.d.ts': '/// <reference types="vite/client" />\n',
     'README.md': featureDocument(version)
+  }
+  // New versions use the exact project snapshot that was built and verified on the server.
+  // The HTML converter below exists only for previously saved HTML-only turns.
+  if (version.files && typeof version.files === 'object' && !Array.isArray(version.files)) {
+    const canonical = { ...version.files }
+    const featureDoc = typeof version.featureDoc === 'string' && version.featureDoc.trim()
+      ? version.featureDoc
+      : featureDocument(version)
+    canonical['docs/FEATURES.md'] = featureDoc
+    canonical['README.md'] = canonical['README.md'] || [
+      `# ${version.title || 'Generated Vue app'}`,
+      '',
+      'Vue 3 + TypeScript + Vite frontend generated and verified by Atoms Demo.',
+      '',
+      '## Local development',
+      'Run `npm install`, then `npm run dev`. Run `npm run typecheck` and `npm run build` to verify and build the app.',
+      '',
+      '## Feature documentation',
+      'See [`docs/FEATURES.md`](docs/FEATURES.md) for the requirements, implemented behavior and acceptance criteria.',
+    ].join('\n')
+    return canonical
   }
   const doc = new DOMParser().parseFromString(version.html, 'text/html')
   let styles = 0

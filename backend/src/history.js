@@ -1,7 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-
-const service = readFileSync(new URL('./export-server.txt', import.meta.url), 'utf8')
 export function owner(req) {
   const token = req.headers.authorization?.match(/^Bearer ([a-f0-9-]{36})$/i)?.[1]
   return token && createHash('sha256').update(token).digest('hex')
@@ -25,19 +22,81 @@ export function context(turns, parent) {
   })
 }
 
-export async function saveTurn(pool, key, parent, prompt, result, sessionId, requestKey, workflow = null) {
+function stableJson(value) {
+  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']'
+  if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stableJson(value[key])).join(',') + '}'
+  return JSON.stringify(value) ?? 'null'
+}
+
+export function generationFingerprint(body) {
+  const payload = {
+    prompt: body.prompt.trim(), parentId: body.parentId || null, sessionId: body.sessionId || null,
+    currentHtml: body.currentHtml || '', previousCriteria: body.previousCriteria || [],
+    confirmedFeatures: body.confirmedFeatures || [], designPlan: body.designPlan || null,
+    model: body.model || 'deepseek'
+  }
+  return createHash('sha256').update(stableJson(payload)).digest('hex')
+}
+
+export async function claimGenerationRequest(pool, key, requestKey, fingerprint, claimToken) {
+  await pool.query("DELETE FROM app_generation_requests WHERE updated_at < now() - interval '30 days'")
+  const claimed = await pool.query(`
+    INSERT INTO app_generation_requests(owner_hash,request_key,request_fingerprint,claim_token,status,lease_until,updated_at)
+    VALUES($1,$2,$3,$4,'running',now() + interval '90 seconds',now())
+    ON CONFLICT(owner_hash,request_key) DO UPDATE SET
+      claim_token=EXCLUDED.claim_token,status='running',lease_until=EXCLUDED.lease_until,updated_at=now()
+    WHERE app_generation_requests.request_fingerprint=EXCLUDED.request_fingerprint
+      AND app_generation_requests.status <> 'completed'
+      AND (app_generation_requests.status='failed' OR app_generation_requests.lease_until < now())
+    RETURNING request_key`, [key, requestKey, fingerprint, claimToken])
+  if (claimed.rowCount) return { claimed: true }
+  const existing = await pool.query('SELECT request_fingerprint,status FROM app_generation_requests WHERE owner_hash=$1 AND request_key=$2', [key, requestKey])
+  const row = existing.rows[0]
+  if (!row) return { claimed: false, reason: 'unavailable' }
+  if (row.request_fingerprint !== fingerprint) return { claimed: false, reason: 'payload_mismatch' }
+  if (row.status === 'completed') return { claimed: false, reason: 'completed' }
+  return { claimed: false, reason: 'in_progress' }
+}
+
+export async function renewGenerationRequest(pool, key, requestKey, claimToken) {
+  const result = await pool.query(`
+    UPDATE app_generation_requests SET lease_until=now() + interval '90 seconds',updated_at=now()
+    WHERE owner_hash=$1 AND request_key=$2 AND claim_token=$3 AND status='running'`, [key, requestKey, claimToken])
+  return result.rowCount > 0
+}
+
+export async function failGenerationRequest(pool, key, requestKey, claimToken) {
+  await pool.query(`
+    UPDATE app_generation_requests SET status='failed',claim_token=NULL,lease_until=now(),updated_at=now()
+    WHERE owner_hash=$1 AND request_key=$2 AND claim_token=$3 AND status='running'`, [key, requestKey, claimToken])
+}
+
+export async function saveTurn(pool, key, parent, prompt, result, sessionId, requestKey, workflow = null, fingerprint = null, claimToken = null) {
   const version = {
     requestKey, id: randomUUID(), conversation: parent?.conversation || sessionId || randomUUID(), model: 'deepseek',
     parentId: parent?.id, parentTitle: parent?.title,
     createdAt: new Date().toISOString(), title: result.appName || [...(result.html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1].trim() || prompt)].slice(0, 12).join(''), prompt,
-    reply: result.reply || '已生成页面。验收项：' + result.criteria.join('、'),
+    reply: result.reply || '已生成应用。验收项：' + result.criteria.join('、'),
     criteria: result.criteria.map(text => ({ text, checked: false })),
-    html: result.html, service, verification: result.verification,
+    html: result.previewHtml || result.html, previewHtml: result.previewHtml || result.html,
+    ...(result.files ? { files: result.files } : {}),
+    ...(result.featureDoc ? { featureDoc: result.featureDoc } : {}),
+    ...(result.steps ? { steps: result.steps } : {}),
+    ...(result.build ? { build: result.build } : {}),
+    verification: result.verification,
+    ...(fingerprint ? { requestFingerprint: fingerprint } : {}),
     ...(workflow ? { workflow } : {})
   }
   const saved = await pool.query(`
-    WITH session AS (
-      INSERT INTO app_sessions(id,owner_hash,title,first_prompt) VALUES($3,$1,$6,$6)
+    WITH claim AS MATERIALIZED (
+      SELECT 1 FROM app_generation_requests
+      WHERE owner_hash=$1 AND request_key=$7::uuid AND request_fingerprint=$9
+        AND claim_token=$8::uuid AND status='running'
+      FOR UPDATE
+    ),
+    session AS (
+      INSERT INTO app_sessions(id,owner_hash,title,first_prompt)
+      SELECT $3,$1,$6,$6 WHERE $7::uuid IS NULL OR EXISTS (SELECT 1 FROM claim)
       ON CONFLICT(id) DO UPDATE SET
         title=CASE WHEN app_sessions.title='' THEN excluded.title ELSE app_sessions.title END,
         first_prompt=CASE WHEN app_sessions.first_prompt='' THEN excluded.first_prompt ELSE app_sessions.first_prompt END
@@ -45,9 +104,18 @@ export async function saveTurn(pool, key, parent, prompt, result, sessionId, req
       RETURNING id,title
     ), turn AS (
       INSERT INTO app_turns(owner_hash,id,conversation,parent,snapshot)
-      SELECT $1,$2,id,$4,$5 FROM session RETURNING id
-    ) SELECT title FROM session JOIN turn ON true`,
-    [key, version.id, version.conversation, version.parentId || null, version, prompt.split('\n\n')[0]])
+      SELECT $1,$2,id,$4,$5 FROM session
+      WHERE $7::uuid IS NULL OR EXISTS (SELECT 1 FROM claim)
+      RETURNING id
+    ), request_done AS (
+      UPDATE app_generation_requests SET status='completed',claim_token=NULL,lease_until=now(),updated_at=now()
+      WHERE $7::uuid IS NOT NULL AND owner_hash=$1 AND request_key=$7::uuid
+        AND request_fingerprint=$9 AND claim_token=$8::uuid AND status='running'
+        AND EXISTS (SELECT 1 FROM turn)
+      RETURNING request_key
+    ) SELECT session.title FROM session JOIN turn ON true
+      WHERE $7::uuid IS NULL OR EXISTS (SELECT 1 FROM request_done)`,
+    [key, version.id, version.conversation, version.parentId || null, version, prompt.split('\n\n')[0], requestKey || null, claimToken, fingerprint])
   if (!saved.rowCount) throw new Error('Unknown session')
   return { ...version, conversationName: saved.rows[0].title }
 }

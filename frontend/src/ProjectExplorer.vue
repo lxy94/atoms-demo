@@ -7,7 +7,7 @@ import { projectFiles, downloadProject } from './lib/archive.js'
 const props = defineProps({ version: { type: Object, required: true } })
 const files = computed(() => projectFiles(props.version))
 const paths = computed(() => Object.keys(files.value).sort())
-const selected = ref('frontend/src/App.vue')
+const selected = ref('src/App.vue')
 const query = ref('')
 const formatted = ref(true)
 const copied = ref('')
@@ -66,7 +66,7 @@ const lineTokens = computed(() => lines.value.map(line => {
   if (cursor < line.length) tokens.push({ text: line.slice(cursor), type: 'plain' })
   return tokens
 }))
-watch(() => props.version.id, () => { selected.value = 'frontend/src/App.vue'; query.value = '' })
+watch(() => props.version.id, () => { selected.value = 'src/App.vue'; query.value = '' })
 watch([selected, formatted], () => { copied.value = '' })
 async function copy() {
   try { await navigator.clipboard.writeText(code.value); copied.value = '已复制' }
@@ -93,7 +93,7 @@ async function copy() {
         </template>
         <small v-if="!visible.length">没有匹配的文件</small>
       </nav>
-      <button class="export" @click="downloadProject(version)">↓ 导出项目 ZIP</button>
+      <button class="export" @click="downloadProject(version)">↓ 导出前端工程 ZIP</button>
     </aside>
     <section class="editor">
       <header>

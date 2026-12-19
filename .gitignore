@@ -3,9 +3,11 @@ dist/
 .env
 .env.*
 !.env.example
+!.env.local.example
 .npm-cache/
 coverage/
 *.log
 /outputs/
 /backend/playwright_chromiumdev_profile-*/
 /backend/playwright-artifacts-*/
+/backend/.build-tmp/
