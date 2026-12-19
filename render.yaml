@@ -23,7 +23,9 @@ services:
       - key: GLOBAL_LIMIT
         value: 20
       - key: IP_HOURLY_LIMIT
-        value: 3
+        value: 6
+      - key: MAX_VERIFY_REPAIRS
+        value: 2
 databases:
   - name: atoms-demo-db
     databaseName: atoms_demo

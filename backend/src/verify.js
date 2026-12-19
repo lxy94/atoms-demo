@@ -1,10 +1,13 @@
 import { securePreviewDocument } from './preview.js'
+import { reviewGeneratedHtml } from './review.js'
 import { chromium } from 'playwright'
 
 export class CheckError extends Error {}
 let running = false
 
 export async function verifyApp({ html, steps }, signal) {
+  const reviewIssues = reviewGeneratedHtml(html)
+  if (reviewIssues.length) throw new CheckError('代码审查未通过：' + reviewIssues.join('；'))
   if (!Array.isArray(steps) || !steps.length || steps.length > 12)
     throw new CheckError('缺少有效的交互验收步骤')
   if (running) throw new CheckError('验收浏览器正忙，请稍后重试')

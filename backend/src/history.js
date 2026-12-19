@@ -25,14 +25,15 @@ export function context(turns, parent) {
   })
 }
 
-export async function saveTurn(pool, key, parent, prompt, result, sessionId, requestKey) {
+export async function saveTurn(pool, key, parent, prompt, result, sessionId, requestKey, workflow = null) {
   const version = {
     requestKey, id: randomUUID(), conversation: parent?.conversation || sessionId || randomUUID(), model: 'deepseek',
     parentId: parent?.id, parentTitle: parent?.title,
     createdAt: new Date().toISOString(), title: result.appName || [...(result.html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1].trim() || prompt)].slice(0, 12).join(''), prompt,
     reply: result.reply || '已生成页面。验收项：' + result.criteria.join('、'),
     criteria: result.criteria.map(text => ({ text, checked: false })),
-    html: result.html, service, verification: result.verification
+    html: result.html, service, verification: result.verification,
+    ...(workflow ? { workflow } : {})
   }
   const saved = await pool.query(`
     WITH session AS (

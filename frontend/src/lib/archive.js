@@ -1,5 +1,3 @@
-const service = __EXPORT_SERVER_TEMPLATE__
-
 // ZIP store method: little-endian headers, UTF-8 filenames, no compression.
 function fields(...values) {
   const bytes = new Uint8Array(values.reduce((n, v) => n + (Array.isArray(v) ? 4 : 2), 0))
@@ -19,24 +17,18 @@ function crc32(bytes) {
   }
   return ~crc
 }
-function manifest(name, command, dependencies = {}) {
-  return JSON.stringify({ name, private: true, type: 'module', devDependencies: dependencies, scripts: { start: command, dev: command } }, null, 2)
-}
-
 export function projectFiles(version) {
   const files = {
-    'package.json': manifest('generated-project', 'node backend/server.mjs'),
-    'frontend/package.json': manifest('generated-frontend', 'vite --host 127.0.0.1', { vite: '^7.2.2' }),
-    'backend/package.json': manifest('generated-backend', 'node server.mjs'),
-    'backend/server.mjs': service,
-    'README.md': [
-      '# 本地运行', '', '使用 Node.js 22，解压后在根目录执行 npm start，无需安装依赖。',
-      '访问 http://127.0.0.1:3000，按 Ctrl+C 退出。也可以执行 node backend/server.mjs。',
-      '前端独立开发：进入 frontend，执行 npm install 和 npm run dev，使用终端显示的地址。',
-      '后端独立运行：进入 backend，执行 npm start，默认监听 3000 端口。',
-      '修改 frontend 下的文件后刷新浏览器即可。后端负责静态资源与 /health。',
-      '源版本 ' + version.id
-    ].join('\n')
+    'package.json': JSON.stringify({
+      name: 'generated-vue-app', private: true, type: 'module',
+      scripts: { dev: 'vite --host 127.0.0.1', build: 'vue-tsc --noEmit && vite build', preview: 'vite preview --host 127.0.0.1', typecheck: 'vue-tsc --noEmit' },
+      dependencies: { vue: '^3.5.24' },
+      devDependencies: { vite: '^7.2.2', '@vitejs/plugin-vue': '^6.0.1', typescript: '^5.9.3', 'vue-tsc': '^3.1.3' }
+    }, null, 2),
+    'vite.config.js': "import { defineConfig } from 'vite'\nimport vue from '@vitejs/plugin-vue'\n\nexport default defineConfig({ base: './', plugins: [vue()] })\n",
+    'tsconfig.json': JSON.stringify({ compilerOptions: { target: 'ES2022', useDefineForClassFields: true, module: 'ESNext', moduleResolution: 'Bundler', strict: true, jsx: 'preserve', resolveJsonModule: true, isolatedModules: true, esModuleInterop: true, lib: ['ES2022', 'DOM', 'DOM.Iterable'], skipLibCheck: true, noEmit: true, types: ['vite/client'] }, include: ['src/**/*.ts', 'src/**/*.vue'] }, null, 2),
+    'src/vite-env.d.ts': '/// <reference types="vite/client" />\n',
+    'README.md': featureDocument(version)
   }
   const doc = new DOMParser().parseFromString(version.html, 'text/html')
   let styles = 0
@@ -45,7 +37,7 @@ export function projectFiles(version) {
     if (!node.textContent.trim()) continue
     if (node.localName === 'style') {
       const file = 'src/style' + (++styles === 1 ? '' : styles) + '.css'
-      files['frontend/' + file] = node.textContent
+      files[file] = node.textContent
       const link = doc.createElement('link')
       link.rel = 'stylesheet'
       link.href = './' + file
@@ -56,15 +48,79 @@ export function projectFiles(version) {
       const type = (node.getAttribute('type') || '').trim().toLowerCase()
       if (type && !['module','text/javascript','application/javascript'].includes(type)) continue
       const file = 'src/app' + (++scripts === 1 ? '' : scripts) + '.js'
-      files['frontend/' + file] = node.textContent
+      files[file] = node.textContent
       node.textContent = ''
       node.removeAttribute('async')
       node.removeAttribute('defer')
       node.setAttribute('src', './' + file)
     }
   }
-  files['frontend/index.html'] = '<!doctype html>\n' + doc.documentElement.outerHTML
+  const generatedScripts = [...doc.querySelectorAll('script[src^="./src/"]')]
+  const generatedStyles = [...doc.querySelectorAll('link[href^="./src/"]')]
+  const imports = generatedStyles.map(link => {
+    const path = link.getAttribute('href').replace('./src/', './')
+    return 'import ' + JSON.stringify(path)
+  })
+  const scriptSources = generatedScripts.map((script, index) => {
+    const path = script.getAttribute('src').replace('./src/', './')
+    imports.push('import script' + index + ' from ' + JSON.stringify(path + '?raw'))
+    return '{ source: script' + index + ', type: ' + JSON.stringify(script.type) + ' }'
+  })
+  for (const element of [...generatedScripts, ...generatedStyles]) element.remove()
+  files['src/page.html'] = doc.body.innerHTML
+  files['src/App.vue'] = [
+    '<script setup lang="ts">',
+    "import { onMounted } from 'vue'",
+    "import markup from './page.html?raw'",
+    ...imports,
+    '',
+    'const scripts: Array<{ source: string; type: string }> = [' + scriptSources.join(', ') + ']',
+    'onMounted(() => {',
+    '  for (const { source, type } of scripts) {',
+    "    const script = document.createElement('script')",
+    '    script.type = type',
+    '    script.textContent = source',
+    '    document.body.append(script)',
+    '  }',
+    '})',
+    '</script>',
+    '',
+    '<template>',
+    '  <div style="display: contents" v-html="markup"></div>',
+    '</template>',
+    ''
+  ].join('\n')
+  files['src/main.ts'] = "import { createApp } from 'vue'\nimport App from './App.vue'\n\ncreateApp(App).mount('#vue-root')\n"
+  doc.body.innerHTML = '<div id="vue-root" style="display: contents"></div><script type="module" src="./src/main.ts"></script>'
+  files['index.html'] = '<!doctype html>\n' + doc.documentElement.outerHTML
   return files
+}
+
+function featureDocument(version) {
+  const features = version.workflow?.confirmedFeatures || []
+  const decisions = version.workflow?.decisions || []
+  const criteria = (version.criteria || []).map(item => typeof item === 'string' ? item : item.text).filter(Boolean)
+  return [
+    `# ${version.title || '应用功能说明'}`,
+    '',
+    '## 应用简介',
+    version.reply || version.prompt || '由 Atoms Demo 生成的前端应用。',
+    '',
+    '## 用户需求',
+    version.prompt || '未提供',
+    '',
+    '## 已确认功能',
+    ...(features.length ? features.map(item => `- **${item.title}**：${item.description}`) : ['- 本版本未保存结构化功能清单。']),
+    '',
+    ...(decisions.length ? ['## 技术与设计决策', ...decisions.map(item => `- ${item}`), ''] : []),
+    '## 验收项',
+    ...(criteria.length ? criteria.map(item => `- ${item}`) : ['- 暂无验收项']),
+    '',
+    '## 本地运行',
+    '需要 Node.js 运行环境。在本目录执行 `npm install`，然后执行 `npm run dev`；执行 `npm run typecheck` 和 `npm run build` 可检查类型并构建。',
+    '',
+    `版本 ID：${version.id || 'unknown'}`,
+  ].join('\n')
 }
 
 export function projectZip(version) {
