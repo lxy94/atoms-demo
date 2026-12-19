@@ -57,14 +57,16 @@ export async function readProviderStream(body, onContent = () => {}) {
 
 export async function readProviderText(body, onContent = () => {}) {
   const decoder = new TextDecoder()
-  let pending = '', content = ''
+  let pending = '', content = '', truncated = false
   const consume = line => {
     if (!line.startsWith('data:')) return
     const data = line.slice(5).trim()
     if (!data || data === '[DONE]') return
     let packet
     try { packet = JSON.parse(data) } catch { return }
-    const delta = packet.choices?.[0]?.delta?.content
+    const choice = packet.choices?.[0]
+    truncated ||= choice?.finish_reason === 'length'
+    const delta = choice?.delta?.content
     if (typeof delta === 'string') {
       content += delta
       if (Buffer.byteLength(content, 'utf8') > 220 * 1024) throw new Error('Model project response exceeds 220 KB')
@@ -79,5 +81,9 @@ export async function readProviderText(body, onContent = () => {}) {
   }
   pending += decoder.decode()
   if (pending) for (const line of pending.split(/\r?\n/)) consume(line)
+  if (truncated) throw Object.assign(new Error('模型达到输出长度限制，请保留所有功能并精简源码与文档'), {
+    code: 'INVALID_PROJECT_RESPONSE',
+    validationReason: 'provider_output_truncated',
+  })
   return content
 }

@@ -2,6 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readProviderStream, readProviderText, validateGeneration } from './stream-json.js'
 
+test('reports model output truncated at the provider token limit', async () => {
+  const packet = JSON.stringify({ choices: [{ delta: { content: '{"files":' }, finish_reason: 'length' }] })
+  const body = new Response('data: ' + packet + '\n\ndata: [DONE]\n\n').body
+  await assert.rejects(readProviderText(body), {
+    code: 'INVALID_PROJECT_RESPONSE',
+    validationReason: 'provider_output_truncated',
+  })
+})
+
 test('validates a complete generation and counts unicode HTML by UTF-8 bytes', () => {
   const html = '<h1>你好</h1>'
   assert.deepEqual(validateGeneration(JSON.stringify({ criteria: ['创建内容', '可编辑', '可预览'], html })), { criteria: ['创建内容', '可编辑', '可预览'], html })

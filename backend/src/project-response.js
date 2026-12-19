@@ -9,6 +9,8 @@ const IMPORT = /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s*)?["']([^"']+)["']|\b
 const STEP_ACTIONS = new Set(['count', 'click', 'fill', 'key', 'expect'])
 const KEYS = /^(Arrow(Up|Down|Left|Right)|Enter|Escape|Space|Backspace|[0-9a-z.+*/=-])$/
 const FEATURE_DOC_PATH = 'docs/FEATURES.md'
+const FENCED_JSON = /^\s*\x60{3}(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}\s*$/i
+const SCRIPT_WRAPPER = /^\s*<script(?:\s+(?:setup|lang=["'](?:ts|js)["']))*\s*>([\s\S]*?)<\/script>\s*$/i
 
 function fail(message, validationReason) {
   throw Object.assign(new Error(`项目响应${message}`), { code: 'INVALID_PROJECT_RESPONSE', validationReason })
@@ -37,7 +39,10 @@ function validateFiles(input) {
     if (!SOURCE_PATH.test(name) || name.split('/').some(part => part === '.' || part === '..') || name === 'src/main.ts') fail(`包含不允许的文件路径：${name}`, 'invalid_file_path')
     if (typeof source !== 'string' || !source.trim()) fail(`文件为空或格式无效：${name}`)
     totalBytes += Buffer.byteLength(source, 'utf8')
-    files[name] = source
+    const script = /\.(?:ts|js)$/.test(name) ? source.match(SCRIPT_WRAPPER) : null
+    const normalized = script ? script[1].trim() : source
+    if (!normalized) fail('包含空的脚本文件', 'empty_script')
+    files[name] = normalized
   }
   if (!files['src/App.vue']) fail('必须包含 src/App.vue')
   if (totalBytes > MAX_PROJECT_BYTES) fail(`源码总大小超过 150 KB`)
@@ -78,7 +83,7 @@ function validateSteps(steps) {
 export function validateProjectResponse(text) {
   if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > 220 * 1024) fail('JSON 超过 220 KB')
   let value
-  try { value = JSON.parse(text) } catch { fail('JSON 格式无效或不完整', 'invalid_json') }
+  try { value = JSON.parse(text.match(FENCED_JSON)?.[1] ?? text) } catch { fail('JSON 格式无效或不完整', 'invalid_json') }
   const { files, totalBytes } = validateFiles(value?.files)
   const featureDoc = value.featureDoc ?? value.files[FEATURE_DOC_PATH]
   if (typeof featureDoc !== 'string' || !featureDoc.trim() || featureDoc.length > 20000) fail('缺少有效功能说明')

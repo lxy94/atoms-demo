@@ -77,9 +77,17 @@ test('streams validated fake generation output and reserves exactly one slot', a
   assert.match(verifiedHtml, /mount\(\)/)
 })
 
-test('runs generated Vue source through the real build and browser acceptance pipeline', async t => {
-  const state = { used: 0, attempts: [] }
+test('saves a streamed model project with a generated feature document after browser acceptance', async t => {
+  const state = { used: 0, attempts: [], snapshot: null }
   const pool = {
+    async query(sql, args) {
+      if (sql.includes('INSERT INTO app_generation_requests')) return { rowCount: 1 }
+      if (sql.includes('WITH claim AS MATERIALIZED')) {
+        state.snapshot = args[4]
+        return { rowCount: 1, rows: [{ title: '计数器验收' }] }
+      }
+      return { rows: [] }
+    },
     async connect() {
       return { async query(sql, args = []) {
         if (sql.includes('SELECT used')) return { rows: [{ used: state.used }] }
@@ -90,29 +98,44 @@ test('runs generated Vue source through the real build and browser acceptance pi
       }, release() {} }
     },
   }
+  const modelOutput = JSON.stringify({
+    appName: '计数器验收', reply: '已生成可操作的计数器。',
+    files: {
+      'docs/FEATURES.md': '# 计数器\n点击按钮加一。',
+      'src/App.vue': '<script setup lang="ts">\nimport { ref } from "vue"\nconst count = ref(0)\n</script><template><main><button id="add" @click="count++">增加</button><p id="count">{{ count }}</p></main></template>',
+    },
+    criteria: ['显示初始计数', '点击后加一', '控件可见'],
+    steps: [
+      { action: 'count', selector: 'button', value: 1 },
+      { action: 'expect', selector: '#count', value: '0' },
+      { action: 'click', selector: '#add' },
+      { action: 'expect', selector: '#count', value: '1' },
+    ],
+  })
   const server = createServer({
     env: { DEEPSEEK_API_KEY: 'test-only', RATE_LIMIT_SALT: 'salt' }, pool,
-    generate: async () => ({
-      appName: '计数器验收', reply: '已生成可操作的计数器。', featureDoc: '# 计数器',
-      files: { 'src/App.vue': '<script setup lang="ts">\nimport { ref } from "vue"\nconst count = ref(0)\n</script><template><main><button id="add" @click="count++">增加</button><p id="count">{{ count }}</p></main></template>' },
-      criteria: ['显示初始计数', '点击后加一', '控件可见'],
-      steps: [
-        { action: 'count', selector: 'button', value: 1 },
-        { action: 'expect', selector: '#count', value: '0' },
-        { action: 'click', selector: '#add' },
-        { action: 'expect', selector: '#count', value: '1' },
-      ],
-    }),
+    fetchImpl: async () => {
+      const packets = [modelOutput.slice(0, 50), modelOutput.slice(50)]
+        .map(content => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`)
+      return new Response(packets.join('') + 'data: [DONE]\n\n')
+    },
     build: buildProject,
     verify: verifyApp,
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close())
-  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: '生成可点击后加一的计数器' }) })
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/generate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${randomUUID()}` },
+    body: JSON.stringify({ requestKey: randomUUID(), prompt: '生成可点击后加一的计数器' }),
+  })
   const stream = await response.text()
   assert.equal(response.status, 200)
   assert.match(stream, /event: done/)
   assert.match(stream, /增加/)
   assert.equal(state.used, 1)
+  assert.equal(state.snapshot.featureDoc, '# 计数器\n点击按钮加一。')
+  assert.equal(state.snapshot.files['docs/FEATURES.md'], undefined)
+  assert.deepEqual(state.snapshot.verification, { count: 4, interactive: true })
 })
 
 test('saves a claimed generation after the stream disconnects and recovers it without a second model call', async t => {

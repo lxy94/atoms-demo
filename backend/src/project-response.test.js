@@ -34,6 +34,16 @@ test('normalizes a planned feature document as metadata without allowing other f
   })), /不允许的文件路径/)
 })
 
+test('normalizes model formatting around JSON and standalone scripts before checking imports', () => {
+  const fence = '\x60'.repeat(3)
+  const files = { ...valid.files, 'src/lib/score.ts': '<script setup lang="ts">\nexport const score = 4\n</script>' }
+  const result = validateProjectResponse(fence + 'json\n' + JSON.stringify({ ...valid, files }) + '\n' + fence)
+  assert.equal(result.files['src/lib/score.ts'], 'export const score = 4')
+  assert.equal(result.files['src/App.vue'], valid.files['src/App.vue'])
+  files['src/lib/score.ts'] = '<script lang="ts">import value from "unapproved"</script>'
+  assert.throws(() => validateProjectResponse(JSON.stringify({ ...valid, files })), /依赖/)
+})
+
 test('rejects incomplete, malformed, and non-interactive model responses', () => {
   for (const text of ['{', JSON.stringify({ ...valid, files: {} }), JSON.stringify({ ...valid, steps: [] }), JSON.stringify({ ...valid, criteria: ['only one'] })]) {
     assert.throws(() => validateProjectResponse(text))
