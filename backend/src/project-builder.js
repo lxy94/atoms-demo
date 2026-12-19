@@ -7,7 +7,7 @@ import { validateProjectResponse } from './project-response.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const MAX_PREVIEW_BYTES = 1024 * 1024
-const DEFAULT_TIMEOUT_MS = 30000
+const DEFAULT_TIMEOUT_MS = 90000
 // Keep generated app files beside the API project by default; never put user-requested code under Windows' C: temp directory.
 const BUILD_TMP = path.resolve(process.env.PROJECT_BUILD_TMPDIR || path.join(HERE, '../.build-tmp'))
 
@@ -36,7 +36,7 @@ async function runNodeTool(script, args, cwd, signal, timeoutMs) {
     child.stderr.on('data', collect)
     let finished = false
     const fail = error => { if (finished) return; finished = true; clearTimeout(timer); signal?.removeEventListener('abort', stop); child.kill(); error.output = output.trim().slice(-3500); reject(error) }
-    const timer = setTimeout(() => fail(Object.assign(new Error('构建工具超时'), { code: 'PROJECT_TOOL_ERROR' })), timeoutMs)
+    const timer = setTimeout(() => fail(Object.assign(new Error('构建工具超时'), { code: 'PROJECT_TOOL_ERROR', reason: 'timeout', tool: path.basename(script) })), timeoutMs)
     timer.unref()
     const stop = () => fail(abortError(signal))
     signal?.addEventListener('abort', stop, { once: true })

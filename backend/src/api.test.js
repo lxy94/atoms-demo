@@ -4,6 +4,31 @@ import { createServer } from './server.js'
 import { buildProject } from './project-builder.js'
 import { verifyApp } from './verify.js'
 
+test('repairs a malformed model response once and preserves the accepted base source', async t => {
+  const prompts = []
+  const server = createServer({
+    env: { DEEPSEEK_API_KEY: 'test-only', UNLIMITED_LOCAL: 'true', MAX_VERIFY_REPAIRS: '1' },
+    pool: {},
+    generate: async ({ prompt, currentHtml }) => {
+      prompts.push({ prompt, currentHtml })
+      if (prompts.length === 1) throw Object.assign(new Error('项目响应缺少 files 对象'), { code: 'INVALID_PROJECT_RESPONSE' })
+      return { files: {}, criteria: [], steps: [] }
+    },
+    build: async () => ({ files: {}, previewHtml: '<p>ready</p>' }),
+    verify: async () => ({ count: 1, interactive: true }),
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/generate`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: '增加按钮', currentHtml: '<p>base</p>' }),
+  })
+  assert.match(await response.text(), /event: done/)
+  assert.equal(prompts.length, 2)
+  assert.match(prompts[1].prompt, /缺少 files/)
+  assert.equal(prompts[1].currentHtml, '<p>base</p>')
+})
+
 test('health reports configured quota without leaking secrets', async t => {
   const server = createServer({ env: { GLOBAL_LIMIT: '20' }, pool: { query: async () => ({ rows: [{ used: 3 }] }) }, fetchImpl: async () => { throw new Error('should not call model') } })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close())

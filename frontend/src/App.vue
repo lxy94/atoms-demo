@@ -215,6 +215,8 @@ const previewHtml = computed(() => securePreviewDocument(currentHtml.value))
 const turns = ref([])
 const historyTab = ref('session')
 const syncWarning = ref('')
+const historyLoading = ref(false)
+const historySyncFailed = ref(false)
 const blanks = computed(() => versions.value.filter(v => v.blank))
 const sessions = computed(() => {
   const groups = new Map()
@@ -224,7 +226,6 @@ const sessions = computed(() => {
   }
   return [...groups.values(), ...blanks.value.map(v => [v])].sort((a,b) => Date.parse(b.at(-1).createdAt) - Date.parse(a.at(-1).createdAt))
 })
-const recentSessions = computed(() => sessions.value.filter(group => !group[0].blank))
 const messages = computed(() => current.value.blank ? [] : sessions.value.find(group => group[0].conversation === current.value.conversation) || [])
 const sessionVersions = computed(() => messages.value)
 const currentTurnId = computed(() => current.value.remoteId || current.value.id)
@@ -337,7 +338,9 @@ function authHeaders() {
 }
 async function syncHistory() {
   const origin = API_BASE
-  if (!origin) return
+  if (!origin || historyLoading.value) return
+  historyLoading.value = true
+  historySyncFailed.value = false
   try {
     const response = await fetch(origin + '/api/history', { headers: authHeaders() })
     if (!response.ok) throw new Error()
@@ -352,6 +355,10 @@ async function syncHistory() {
       }
       versions.value = versions.value.filter(v => v.id !== draft.id)
     }
+    const known = new Set(turns.value.map(t => t.id))
+    turns.value.push(...saved.filter(t => !known.has(t.id)))
+    const cached = new Set(versions.value.map(t => t.id))
+    versions.value.push(...turns.value.filter(t => !cached.has(t.id)))
     const emptyResponse = await fetch(origin + '/api/sessions', { headers: authHeaders() })
     if (emptyResponse.ok) {
       for (const row of await emptyResponse.json()) {
@@ -361,11 +368,12 @@ async function syncHistory() {
           versions.value.push(blankSession(row.id, row.title, row.createdAt))
       }
     }
-    const known = new Set(turns.value.map(t => t.id))
-    turns.value.push(...saved.filter(t => !known.has(t.id)))
-    const cached = new Set(versions.value.map(t => t.id))
-    versions.value.push(...turns.value.filter(t => !cached.has(t.id)))
-  } catch { syncWarning.value = '会话同步失败，当前显示本地记录。' }
+    if (!emptyResponse.ok) historySyncFailed.value = true
+  } catch {
+    historySyncFailed.value = true
+  } finally {
+    historyLoading.value = false
+  }
 }
 const model = ref('deepseek')
 const combined = computed(() => prompt.value.trim())
@@ -591,7 +599,7 @@ async function generate(retry = false) {
   const timeout = setTimeout(() => {
     timedOut = true
     request.abort()
-  }, 180000)
+  }, 420000)
   try {
     const response = await fetch(`${origin}/api/generate`, {
       method: 'POST',
@@ -753,10 +761,15 @@ onUnmounted(() => {
         <button class="sidebar-nav" :class="{ active: historyOpen && historyTab === 'projects' || Boolean(projectPreview) }" :aria-current="historyOpen && historyTab === 'projects' || projectPreview ? 'page' : undefined" @click="openProjectVersions()"><el-icon><Files /></el-icon> 项目版本</button>
         <div class="sidebar-section-label">最近</div>
         <div class="sidebar-sessions">
-          <button v-for="group in recentSessions" :key="group[0].conversation" class="sidebar-session" :class="{ selected: group[0].conversation === current.conversation }" :title="fullName(group[0])" @click="openSession(group); sidebarOpen = false" @contextmenu="openSessionMenu($event, group)">
+          <button v-for="group in sessions" :key="group[0].conversation" class="sidebar-session" :class="{ selected: group[0].conversation === current.conversation }" :title="fullName(group[0])" @click="openSession(group); sidebarOpen = false" @contextmenu="openSessionMenu($event, group)">
             <span class="sidebar-session-icon">◷</span><span>{{ shortName(group[0]) }}</span><small>{{ group[0].blank ? '' : `V${group.length}` }}</small>
           </button>
-          <p v-if="!recentSessions.length" class="sidebar-empty">开始生成应用后，会话会显示在这里</p>
+          <p v-if="historyLoading && !sessions.length" class="sidebar-empty" role="status">正在同步会话…</p>
+          <div v-else-if="historySyncFailed" class="sidebar-empty" role="status">
+            会话同步失败，当前显示本地记录。
+            <el-button text type="primary" @click="syncHistory">重试</el-button>
+          </div>
+          <p v-else-if="!sessions.length" class="sidebar-empty">此工作区还没有会话</p>
         </div>
       </aside>
     </el-drawer>

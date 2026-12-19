@@ -8,7 +8,9 @@ const IMPORT = /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s*)?["']([^"']+)["']|\b
 const STEP_ACTIONS = new Set(['count', 'click', 'fill', 'key', 'expect'])
 const KEYS = /^(Arrow(Up|Down|Left|Right)|Enter|Escape|Space|Backspace|[0-9a-z.+*/=-])$/
 
-function fail(message) { throw new Error(`项目响应${message}`) }
+function fail(message) {
+  throw Object.assign(new Error(`项目响应${message}`), { code: 'INVALID_PROJECT_RESPONSE' })
+}
 
 function codeContent(name, source) {
   if (name.endsWith('.vue')) return [...source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)].map(match => match[1]).join('\n')

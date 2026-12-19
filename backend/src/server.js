@@ -21,6 +21,8 @@ function safeErrorCode(error) {
   const message = String(error?.message || '')
   const providerStatus = message.match(/DeepSeek (?:analysis |request )?failed \((\d{3})\)/i)?.[1]
   if (providerStatus) return `provider_http_${providerStatus}`
+  if (error?.code === 'INVALID_PROJECT_RESPONSE') return 'invalid_model_response'
+  if (error?.reason === 'timeout') return 'project_build_timeout'
   if (/invalid or incomplete JSON|invalid JSON|response format/i.test(message)) return 'invalid_model_response'
   if (/exceeds (?:30|220) KB|超过 150 KB|超过 1 MB/i.test(message)) return 'output_limit'
   if (error?.code === 'PROJECT_CODE_ERROR') return 'project_code_error'
@@ -350,7 +352,17 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
             modelStartedAt = Date.now()
             job.attempt = attempt + 1
             logEvent('generation.model_started', { requestId, attempt: attempt + 1, repair: false, quotaAllowed: true, quotaCharged: job.quotaCharged })
-            result = await generate(generationOptions)
+            try { result = await generate(generationOptions) }
+            catch (error) {
+              if (error?.code !== 'INVALID_PROJECT_RESPONSE') throw error
+              verificationError = error.message.slice(0, 400)
+              logEvent('generation.model_response_invalid', { requestId, attempt: attempt + 1, errorCode: safeErrorCode(error) })
+              if (attempt === maxRepairs) {
+                send('error', { code: 'invalid_model_response', message: 'DeepSeek 返回的项目格式不完整，未保存新版本。' })
+                return
+              }
+              continue
+            }
           } else {
             let repairReservation
             try { repairReservation = await reserveModelAttempt({ req, env, pool }) }
@@ -371,7 +383,18 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
             send('status', { stage: `自测未通过，DeepSeek 正在根据错误修复（${attempt}/${maxRepairs}）…` })
             modelStartedAt = Date.now()
             logEvent('generation.model_started', { requestId, attempt: attempt + 1, repair: true, quotaAllowed: true, quotaCharged: job.quotaCharged })
-            result = await generate({ ...generationOptions, currentFiles: modelSourceFiles(result.files), currentHtml: '', previousCriteria: result.criteria, prompt: `${body.prompt.trim()}\n\n自动检查发现问题：${verificationError}。请基于现有 Vue 源码修复问题，保留已实现功能，输出完整可运行的新版本。` })
+            try {
+              result = await generate({ ...generationOptions, ...(result ? { currentFiles: modelSourceFiles(result.files), currentHtml: '', previousCriteria: result.criteria } : {}), prompt: `${body.prompt.trim()}\n\n自动检查发现问题：${verificationError}。请修正错误并保留既有功能，输出完整可运行的新版本。` })
+            } catch (error) {
+              if (error?.code !== 'INVALID_PROJECT_RESPONSE') throw error
+              verificationError = error.message.slice(0, 400)
+              logEvent('generation.model_response_invalid', { requestId, attempt: attempt + 1, errorCode: safeErrorCode(error) })
+              if (attempt === maxRepairs) {
+                send('error', { code: 'invalid_model_response', message: 'DeepSeek 修复后仍未返回完整项目，未保存新版本。' })
+                return
+              }
+              continue
+            }
           }
           logEvent('generation.model_completed', { requestId, attempt: attempt + 1, durationMs: Date.now() - modelStartedAt, sourceBytes: result.sourceBytes || 0, fileCount: Object.keys(result.files || {}).length })
           if (controller.signal.aborted) return
@@ -387,8 +410,8 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
           } catch (e) {
             if (controller.signal.aborted) return
             if (!['PROJECT_CODE_ERROR', 'PROJECT_BUILD_ERROR'].includes(e?.code)) {
-              logEvent('generation.build_unavailable', { requestId, durationMs: Date.now() - buildStartedAt, error: e?.name || 'Error', errorCode: safeErrorCode(e) })
-              send('error', { code: 'build_unavailable', retryable: true, message: 'Vue 工程构建环境暂不可用，本次没有保存新版本，也没有继续消耗模型额度。请稍后重试。' })
+              logEvent('generation.build_unavailable', { requestId, durationMs: Date.now() - buildStartedAt, error: e?.name || 'Error', errorCode: safeErrorCode(e), tool: e?.tool })
+              send('error', { code: 'build_unavailable', retryable: true, message: e?.reason === 'timeout' ? 'Vue 工程构建超时，未保存新版本。' : 'Vue 工程构建环境暂不可用，未保存新版本。' })
               return
             }
             candidateError = String(e.message || 'Vue 工程构建失败').slice(0, 1200)
@@ -436,7 +459,13 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
       } catch (e) {
         if (!controller.signal.aborted) {
           logEvent('generation.failed', { requestId, stage: failureStage, durationMs: Date.now() - requestStartedAt, error: e?.name || 'Error', errorCode: safeErrorCode(e) })
-          send('error', { code: 'generation_failed', message: '生成或保存版本失败，请稍后重试。' })
+          if (failureStage === 'model_generation') {
+            send('error', { code: 'model_generation_failed', message: 'DeepSeek 生成中断，未保存新版本。' })
+          } else if (failureStage === 'database_save') {
+            send('error', { code: 'version_save_failed', message: '应用通过验收，但数据库保存失败。请稍后重试。' })
+          } else {
+            send('error', { code: 'generation_failed', message: '生成应用失败，请稍后重试。' })
+          }
         }
       } finally {
         clearInterval(heartbeat)
