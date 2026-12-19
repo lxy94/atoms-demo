@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 
 export function hashIp(ip, salt) { return createHmac('sha256', salt).update(ip || 'unknown').digest('hex') }
 
-export async function reserveAttempt({ pool, ipHash, now = new Date(), globalLimit = 20, ipLimit = 3 }) {
+export async function reserveAttempt({ pool, ipHash, now = new Date(), globalLimit = 20, ipLimit = 6 }) {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')

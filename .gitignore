@@ -6,3 +6,6 @@ dist/
 .npm-cache/
 coverage/
 *.log
+/outputs/
+/backend/playwright_chromiumdev_profile-*/
+/backend/playwright-artifacts-*/
