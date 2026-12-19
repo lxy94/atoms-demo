@@ -1,5 +1,17 @@
 export const WORKSPACE_KEY = 'atoms-demo-workspace-v1'
 export const VERSION_LIMIT = 10
+const SUBMISSIONS_KEY = 'atoms-demo-submissions-v1'
+const SUBMISSION_LIMIT = 60
+
+export function chronological(turns) {
+  return [...turns].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+}
+
+export function conversationEntries(versions, submissions, conversation) {
+  const savedKeys = new Set(versions.map(version => version.requestKey))
+  const unsaved = submissions.filter(item => item.conversation === conversation && !savedKeys.has(item.id))
+  return chronological([...versions, ...unsaved])
+}
 
 export function createWorkspaceStore(storage = localStorage) {
   return {
@@ -13,6 +25,16 @@ export function createWorkspaceStore(storage = localStorage) {
     },
     save(workspace) {
       storage.setItem(WORKSPACE_KEY, JSON.stringify({ ...workspace, versions: workspace.versions.slice(0, VERSION_LIMIT) }))
+    },
+    loadSubmissions() {
+      try {
+        const entries = JSON.parse(storage.getItem(SUBMISSIONS_KEY) || '[]')
+        return Array.isArray(entries) ? entries.filter(item => item?.submission === true && typeof item.id === 'string' &&
+          typeof item.conversation === 'string' && typeof item.prompt === 'string' && Number.isFinite(Date.parse(item.createdAt))).slice(0, SUBMISSION_LIMIT) : []
+      } catch { return [] }
+    },
+    saveSubmissions(entries) {
+      storage.setItem(SUBMISSIONS_KEY, JSON.stringify(entries.slice(0, SUBMISSION_LIMIT)))
     },
     appendVersion(workspace, version) {
       const versions = [version, ...workspace.versions.filter(item => item.id !== version.id)].slice(0, VERSION_LIMIT)

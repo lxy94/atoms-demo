@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createWorkspaceStore, WORKSPACE_KEY } from './workspace.js'
+import { conversationEntries, createWorkspaceStore, WORKSPACE_KEY } from './workspace.js'
 
 function memoryStorage(seed = null) {
   const map = new Map(seed ? [[WORKSPACE_KEY, JSON.stringify(seed)]] : [])
@@ -27,5 +27,16 @@ describe('browser workspace store', () => {
   it('recovers cleanly from corrupt saved JSON', () => {
     const storage = { getItem: () => '{broken' }
     expect(createWorkspaceStore(storage).load().versions).toEqual([])
+  })
+  it('restores submitted prompts alongside historical versions and hides their duplicate after save', () => {
+    const storage = memoryStorage()
+    const request = { id: 'request', conversation: 'session', prompt: '增加统计', submission: true, createdAt: '2026-12-19T09:00:00Z' }
+    const other = { ...request, id: 'other', conversation: 'other-session' }
+    const older = { id: 'old', prompt: '建立任务板', createdAt: '2026-12-19T08:00:00Z' }
+    createWorkspaceStore(storage).saveSubmissions([request, other])
+    const submissions = createWorkspaceStore(storage).loadSubmissions()
+    expect(conversationEntries([older], submissions, 'session')).toEqual([older, request])
+    const saved = { id: 'new', requestKey: 'request', prompt: request.prompt, reply: '已加入统计', createdAt: '2026-12-19T09:01:00Z' }
+    expect(conversationEntries([saved, older], submissions, 'session')).toEqual([older, saved])
   })
 })

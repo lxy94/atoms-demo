@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer } from './server.js'
 import { buildProject } from './project-builder.js'
 import { verifyApp } from './verify.js'
+import { randomUUID } from 'node:crypto'
 
 test('repairs a malformed model response once and preserves the accepted base source', async t => {
   const prompts = []
@@ -61,12 +62,13 @@ test('streams validated fake generation output and reserves exactly one slot', a
   let modelCalls = 0
   let builds = 0
   let verifiedHtml = ''
+  const previousCriteria = Array.from({ length: 8 }, (_, index) => `验收项 ${index + 1}`)
   const server = createServer({ env: { DEEPSEEK_API_KEY: 'test-only', RATE_LIMIT_SALT: 'salt' }, pool,
     verify: async ({ html }) => { verifiedHtml = html; return { count: 1, interactive: true } },
     build: async ({ files }) => { builds++; return { files: { 'src/App.vue': files['src/App.vue'], 'src/main.ts': 'platform main' }, previewHtml: '<!doctype html><script type="module">mount()</script>', buildMs: 2, bundleBytes: 48 } },
-    generate: async ({ onEvent }) => { modelCalls++; onEvent('model_delta', { text: 'never stream code fragments' }); return { appName: '嗨', reply: '页面已生成', featureDoc: '# 功能说明', files: { 'src/App.vue': '<template><h1>嗨</h1></template>' }, criteria: ['显示标题', '可以互动', '适配屏幕'], steps: [{ action: 'expect', selector: 'h1', value: '嗨' }] } } })
+    generate: async ({ onEvent, previousCriteria: criteria }) => { assert.deepEqual(criteria, previousCriteria); modelCalls++; onEvent('model_delta', { text: 'never stream code fragments' }); return { appName: '嗨', reply: '页面已生成', featureDoc: '# 功能说明', files: { 'src/App.vue': '<template><h1>嗨</h1></template>' }, criteria: ['显示标题', '可以互动', '适配屏幕'], steps: [{ action: 'expect', selector: 'h1', value: '嗨' }] } } })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close())
-  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: '生成页面' }) })
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: '生成页面', previousCriteria }) })
   const stream = await response.text()
   assert.equal(response.status, 200)
   assert.doesNotMatch(stream, /event: delta/)
@@ -110,4 +112,73 @@ test('runs generated Vue source through the real build and browser acceptance pi
   assert.match(stream, /event: done/)
   assert.match(stream, /增加/)
   assert.equal(state.used, 1)
+})
+
+test('saves a claimed generation after the stream disconnects and recovers it without a second model call', async t => {
+  const requestKey = randomUUID()
+  const headers = { 'content-type': 'application/json', authorization: `Bearer ${randomUUID()}` }
+  const payload = JSON.stringify({ requestKey, prompt: '生成可交互应用' })
+  const checking = Promise.withResolvers()
+  const proceed = Promise.withResolvers()
+  const disconnected = Promise.withResolvers()
+  const saved = Promise.withResolvers()
+  let claim, snapshot, calls = 0, signal
+  const pool = {
+    async query(sql, args) {
+      if (sql.includes('INSERT INTO app_generation_requests')) {
+        claim = { key: args[0], status: 'running' }
+        return { rowCount: 1 }
+      }
+      if (sql.includes('WITH claim AS MATERIALIZED')) {
+        snapshot = args[4]
+        claim.status = 'completed'
+        saved.resolve()
+        return { rowCount: 1, rows: [{ title: '可交互应用' }] }
+      }
+      if (sql.includes('SELECT r.status')) {
+        return { rows: claim?.key === args[0] ? [{ status: claim.status, active: true, snapshot }] : [] }
+      }
+      if (sql.includes('SELECT snapshot FROM app_turns')) return { rows: snapshot ? [{ snapshot }] : [] }
+      return { rows: [] }
+    },
+  }
+  const server = createServer({
+    env: { DEEPSEEK_API_KEY: 'test-only', UNLIMITED_LOCAL: 'true' },
+    pool,
+    generate: async () => { calls++; return { appName: '可交互应用', files: {}, criteria: [], steps: [] } },
+    build: async () => ({ files: {}, previewHtml: '<p>ready</p>' }),
+    verify: async (_, activeSignal) => {
+      signal = activeSignal
+      checking.resolve()
+      await proceed.promise
+      return { count: 1, interactive: true }
+    },
+  })
+  server.on('request', (req, res) => {
+    if (req.url === '/api/generate') res.once('close', disconnected.resolve)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { proceed.resolve(); server.close() })
+  const origin = `http://127.0.0.1:${server.address().port}`
+  const connection = new AbortController()
+  const first = await fetch(origin + '/api/generate', { method: 'POST', headers, body: payload, signal: connection.signal })
+  assert.equal(first.status, 200)
+  await checking.promise
+  connection.abort()
+  await disconnected.promise
+  assert.equal(signal.aborted, false)
+  const statusUrl = origin + '/api/generate/status/' + requestKey
+  const status = await fetch(statusUrl, { headers })
+  assert.deepEqual(await status.json(), { state: 'running' })
+  const other = await fetch(statusUrl, { headers: { authorization: `Bearer ${randomUUID()}` } })
+  assert.equal(other.status, 404)
+  proceed.resolve()
+  await saved.promise
+  const completed = await fetch(statusUrl, { headers })
+  const result = await completed.json()
+  assert.equal(result.state, 'completed')
+  assert.equal(result.version.html, '<p>ready</p>')
+  const replay = await fetch(origin + '/api/generate', { method: 'POST', headers, body: payload })
+  assert.match(await replay.text(), /event: done/)
+  assert.equal(calls, 1)
 })

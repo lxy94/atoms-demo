@@ -29,6 +29,7 @@ function toolEnvironment() {
 async function runNodeTool(script, args, cwd, signal, timeoutMs) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortError(signal))
+    const tool = path.basename(script)
     const child = spawn(process.execPath, [script, ...args], { cwd, env: toolEnvironment(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     const collect = chunk => { output = (output + chunk.toString()).slice(-12000) }
@@ -36,12 +37,12 @@ async function runNodeTool(script, args, cwd, signal, timeoutMs) {
     child.stderr.on('data', collect)
     let finished = false
     const fail = error => { if (finished) return; finished = true; clearTimeout(timer); signal?.removeEventListener('abort', stop); child.kill(); error.output = output.trim().slice(-3500); reject(error) }
-    const timer = setTimeout(() => fail(Object.assign(new Error('构建工具超时'), { code: 'PROJECT_TOOL_ERROR', reason: 'timeout', tool: path.basename(script) })), timeoutMs)
+    const timer = setTimeout(() => fail(Object.assign(new Error('构建工具超时'), { code: 'PROJECT_TOOL_ERROR', reason: 'timeout', tool })), timeoutMs)
     timer.unref()
     const stop = () => fail(abortError(signal))
     signal?.addEventListener('abort', stop, { once: true })
-    child.on('error', error => fail(Object.assign(error, { code: 'PROJECT_TOOL_ERROR' })))
-    child.on('close', code => {
+    child.on('error', error => fail(Object.assign(error, { systemCode: error.code, code: 'PROJECT_TOOL_ERROR', reason: 'spawn_failed', tool })))
+    child.on('close', (code, exitSignal) => {
       if (finished) return
       finished = true
       clearTimeout(timer)
@@ -49,8 +50,14 @@ async function runNodeTool(script, args, cwd, signal, timeoutMs) {
       if (code === 0) resolve()
       else {
         const detail = output.trim().slice(-3500)
-        const codeError = !/\b(?:EPERM|EACCES|ENOENT|ENOSPC)\b|spawn .* failed|operation not permitted/i.test(detail)
-        reject(Object.assign(new Error(detail || `项目检查退出码 ${code}`), { code: codeError ? 'PROJECT_CODE_ERROR' : 'PROJECT_TOOL_ERROR', output: detail }))
+        const systemCode = detail.match(/\b(?:EPERM|EACCES|ENOENT|ENOSPC|ENOMEM|EAGAIN)\b/)?.[0]
+        const serviceStopped = /\bthe service (?:was stopped|is no longer running)\b/i.test(detail)
+        const toolError = exitSignal || systemCode || serviceStopped || /spawn .* failed|operation not permitted/i.test(detail)
+        reject(Object.assign(new Error(detail || `项目检查退出状态 ${exitSignal || code}`), {
+          code: toolError ? 'PROJECT_TOOL_ERROR' : 'PROJECT_CODE_ERROR',
+          reason: serviceStopped ? 'build_service_stopped' : 'child_exit',
+          tool, exitCode: code, exitSignal, systemCode, output: detail,
+        }))
       }
     })
   })
@@ -66,7 +73,7 @@ async function readBuiltAssets(root, html) {
   const assetFiles = await readdir(path.join(dist, 'assets')).catch(() => [])
   const scripts = assetFiles.filter(name => name.endsWith('.js'))
   const styles = assetFiles.filter(name => name.endsWith('.css'))
-  if (scripts.length !== 1) throw Object.assign(new Error('构建产物缺少唯一的前端入口脚本'), { code: 'PROJECT_TOOL_ERROR' })
+  if (scripts.length !== 1) throw Object.assign(new Error('构建产物缺少唯一的前端入口脚本'), { code: 'PROJECT_TOOL_ERROR', reason: 'missing_preview_entry', tool: 'build-generated.js' })
   if (/\b(?:src|href)=["']https?:/i.test(html)) throw Object.assign(new Error('构建产物仍引用外部资源'), { code: 'PROJECT_CODE_ERROR' })
   const js = await readFile(path.join(dist, 'assets', scripts[0]), 'utf8')
   const css = (await Promise.all(styles.map(name => readFile(path.join(dist, 'assets', name), 'utf8')))).join('\n')
@@ -84,10 +91,11 @@ async function readBuiltAssets(root, html) {
 export async function buildProject({ files, appName = '', signal, timeoutMs = DEFAULT_TIMEOUT_MS, buildImpl = viteBuild, typecheckImpl = typecheck } = {}) {
   const startedAt = Date.now()
   const validated = validateProjectResponse(JSON.stringify({ files, featureDoc: '功能说明', reply: '检查', criteria: ['检查页面', '操作控件', '保留功能'], steps: [{ action: 'expect', selector: 'body', value: 'x' }] }))
-  await mkdir(BUILD_TMP, { recursive: true })
-  const root = await mkdtemp(path.join(BUILD_TMP, 'atoms-generated-'))
+  let root
   try {
     signal?.throwIfAborted()
+    await mkdir(BUILD_TMP, { recursive: true })
+    root = await mkdtemp(path.join(BUILD_TMP, 'atoms-generated-'))
     await mkdir(path.join(root, 'src'), { recursive: true })
     await symlink(path.resolve(HERE, '../node_modules'), path.join(root, 'node_modules'), 'junction')
     const scaffold = {
@@ -127,8 +135,12 @@ export async function buildProject({ files, appName = '', signal, timeoutMs = DE
     if (error?.code === 'PROJECT_CODE_ERROR') throw Object.assign(error, { code: 'PROJECT_CODE_ERROR' })
     if (error?.code === 'PROJECT_TOOL_ERROR' || error?.code === 'PROJECT_BUILD_ERROR') throw error
     if (/timeout/i.test(String(error?.message))) throw Object.assign(error, { code: 'PROJECT_TOOL_ERROR' })
-    throw Object.assign(new Error(`Vue 工程构建环境失败：${String(error?.message || error).slice(0, 1500)}`), { code: 'PROJECT_TOOL_ERROR' })
+    throw Object.assign(new Error(`Vue 工程构建环境失败：${String(error?.message || error).slice(0, 1500)}`), {
+      code: 'PROJECT_TOOL_ERROR',
+      systemCode: error?.code,
+      operation: error?.syscall,
+    })
   } finally {
-    await rm(root, { recursive: true, force: true }).catch(() => {})
+    if (root) await rm(root, { recursive: true, force: true }).catch(() => {})
   }
 }

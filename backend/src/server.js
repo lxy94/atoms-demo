@@ -1,5 +1,5 @@
 import { verifyApp, CheckError } from './verify.js'
-import { owner, history, context, saveTurn, generationFingerprint, claimGenerationRequest, renewGenerationRequest, failGenerationRequest } from './history.js'
+import { owner, history, context, saveTurn, generationFingerprint, generationStatus, claimGenerationRequest, renewGenerationRequest, failGenerationRequest } from './history.js'
 import { randomUUID } from 'node:crypto'
 import http from 'node:http'
 import { isIP } from 'node:net'
@@ -7,11 +7,14 @@ import { pathToFileURL } from 'node:url'
 import { Pool } from 'pg'
 import { analyzeRequirements, generateWithDeepSeek } from './provider.js'
 import { buildProject } from './project-builder.js'
+import { MAX_PROJECT_CRITERIA } from './project-response.js'
 import { hashIp, reserveAttempt } from './quota.js'
 import { MAX_HTML_BYTES } from './stream-json.js'
 
 const BODY_LIMIT = 70 * 1024
 const PROMPT_LIMIT = 3000
+const GENERATION_TIMEOUT_MS = 420_000
+const REQUEST_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 function json(res, status, value) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)) }
 function logEvent(event, fields = {}) {
@@ -133,6 +136,16 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
       }
       return json(res, 200, { state: job.state })
     }
+    const statusPrefix = '/api/generate/status/'
+    if (req.method === 'GET' && path.startsWith(statusPrefix)) {
+      if (!key) return json(res, 401, { message: '缺少工作区凭证' })
+      const requestKey = path.slice(statusPrefix.length)
+      if (!REQUEST_KEY.test(requestKey)) return json(res, 400, { message: '无效的请求编号' })
+      try {
+        const status = await generationStatus(pool, key, requestKey)
+        return status ? json(res, 200, status) : json(res, 404, { message: '未找到生成请求' })
+      } catch { return json(res, 503, { message: '生成状态暂时不可用' }) }
+    }
     if (req.method === 'GET' && path === '/api/history') {
       if (!key) return json(res, 401, { message: '缺少工作区凭证' })
       try { return json(res, 200, await history(pool, key)) }
@@ -190,7 +203,7 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
     if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { code: 'invalid_request', message: 'Request must be a JSON object' })
     if (typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.trim().length > PROMPT_LIMIT) return json(res, 400, { code: 'invalid_prompt', message: `prompt must contain 1 to ${PROMPT_LIMIT} characters` })
     if (typeof body.currentHtml !== 'undefined' && (typeof body.currentHtml !== 'string' || Buffer.byteLength(body.currentHtml) > MAX_HTML_BYTES)) return json(res, 400, { code: 'invalid_html', message: 'currentHtml exceeds 30 KB' })
-    if (typeof body.previousCriteria !== 'undefined' && (!Array.isArray(body.previousCriteria) || body.previousCriteria.length > 5 || body.previousCriteria.some(x => typeof x !== 'string' || x.length > 250))) return json(res, 400, { code: 'invalid_criteria', message: 'previousCriteria must contain at most 5 short strings' })
+    if (typeof body.previousCriteria !== 'undefined' && (!Array.isArray(body.previousCriteria) || body.previousCriteria.length > MAX_PROJECT_CRITERIA || body.previousCriteria.some(x => typeof x !== 'string' || x.length > 250))) return json(res, 400, { code: 'invalid_criteria', message: `previousCriteria must contain at most ${MAX_PROJECT_CRITERIA} short strings` })
     if (typeof body.confirmedFeatures !== 'undefined' && (!Array.isArray(body.confirmedFeatures) || body.confirmedFeatures.length > 8 || body.confirmedFeatures.some(item => typeof item?.title !== 'string' || typeof item?.description !== 'string'))) return json(res, 400, { code: 'invalid_features', message: 'confirmedFeatures must contain at most 8 feature objects' })
     if (typeof body.designPlan !== 'undefined' && (typeof body.designPlan !== 'object' || body.designPlan === null || JSON.stringify(body.designPlan).length > 12000)) return json(res, 400, { code: 'invalid_design', message: 'designPlan is invalid or too large' })
     if (!env.DEEPSEEK_API_KEY) return json(res, 503, { code: 'model_unconfigured', message: 'Generation service is not configured yet.' })
@@ -200,10 +213,10 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
     let requestLeaseLost = false, requestSaving = false
     // Recover saved responses before reserving another generation.
     if (body.requestKey !== undefined) {
-        if (!key || typeof body.requestKey !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.requestKey))
+      if (!key || typeof body.requestKey !== 'string' || !REQUEST_KEY.test(body.requestKey))
         return json(res, 400, { message: '无效的请求编号' })
       const ticket = key + '/' + body.requestKey
-      if (pending.has(ticket)) return json(res, 409, { message: '上一次请求仍在处理，请稍后重试。' })
+      if (pending.has(ticket)) return json(res, 409, { code: 'request_in_progress', message: '上一次请求仍在处理，请稍后重试。' })
       pending.add(ticket)
       const fingerprint = generationFingerprint(body)
       try {
@@ -321,10 +334,10 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
       const jobId = key && key + '/' + requestId
       if (jobId) jobs.set(jobId, job)
       res.on('close', () => {
-        if (!res.writableEnded && job.state !== 'saving') {
-          controller.abort()
-          logEvent('generation.client_disconnected', { requestId, stage: job.state, attempt: job.attempt, durationMs: Date.now() - requestStartedAt, quotaAllowed: true, quotaCharged: job.quotaCharged })
-        }
+        if (res.writableEnded || controller.signal.aborted) return
+        const canRecover = Boolean(claimToken) && job.attempt > 0
+        if (!canRecover && job.state !== 'saving') controller.abort()
+        logEvent('generation.client_disconnected', { requestId, stage: job.state, attempt: job.attempt, durationMs: Date.now() - requestStartedAt, quotaAllowed: true, quotaCharged: job.quotaCharged, continuing: canRecover })
       })
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' })
       const send = (event, data) => { if (!res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(event === 'error' ? { ...data, requestId } : data)}\n\n`) }
@@ -337,6 +350,12 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
       const heartbeat = setInterval(() => {
         if (!res.destroyed && !res.writableEnded) res.write(': keep-alive\n\n')
       }, 15000)
+      const deadline = setTimeout(() => {
+        logEvent('generation.timed_out', { requestId, stage: job.state, attempt: job.attempt })
+        send('error', { code: 'generation_timeout', message: '生成任务超时，未保存新版本。' })
+        controller.abort()
+      }, GENERATION_TIMEOUT_MS)
+      deadline.unref()
       send('status', { requestId, stage: '模板已锁定，架构方案已确认；正在生成 Vue + TypeScript 工程…' })
       logEvent('generation.started', { requestId, model: env.DEEPSEEK_MODEL || 'deepseek-chat', hasParent: Boolean(parent), featureCount: Array.isArray(body.confirmedFeatures) ? body.confirmedFeatures.length : 0, quotaAllowed: true, quotaCharged: job.quotaCharged })
       let failureStage = 'model_generation'
@@ -346,6 +365,7 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
         const maxRepairs = Number.isInteger(configuredRepairs) && configuredRepairs >= 0 ? Math.min(2, configuredRepairs) : 2
         let result, verificationError
         for (let attempt = 0; attempt <= maxRepairs; attempt++) {
+          failureStage = 'model_generation'
           let modelStartedAt
           if (attempt === 0) {
             if (controller.signal.aborted) return
@@ -410,7 +430,18 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
           } catch (e) {
             if (controller.signal.aborted) return
             if (!['PROJECT_CODE_ERROR', 'PROJECT_BUILD_ERROR'].includes(e?.code)) {
-              logEvent('generation.build_unavailable', { requestId, durationMs: Date.now() - buildStartedAt, error: e?.name || 'Error', errorCode: safeErrorCode(e), tool: e?.tool })
+              logEvent('generation.build_unavailable', {
+                requestId,
+                durationMs: Date.now() - buildStartedAt,
+                error: e?.name || 'Error',
+                errorCode: safeErrorCode(e),
+                tool: e?.tool,
+                reason: e?.reason,
+                exitCode: e?.exitCode,
+                exitSignal: e?.exitSignal,
+                systemCode: e?.systemCode,
+                operation: e?.operation,
+              })
               send('error', { code: 'build_unavailable', retryable: true, message: e?.reason === 'timeout' ? 'Vue 工程构建超时，未保存新版本。' : 'Vue 工程构建环境暂不可用，未保存新版本。' })
               return
             }
@@ -448,6 +479,7 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
         if (verificationError || !result?.verification) return
         job.state = 'saving'
         requestSaving = true
+        clearTimeout(deadline)
         clearInterval(leaseTimer)
         failureStage = 'database_save'
         send('status', { stage: '模型已返回，正在保存版本…', saving: true })
@@ -468,6 +500,7 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
           }
         }
       } finally {
+        clearTimeout(deadline)
         clearInterval(heartbeat)
         if (jobId) jobs.delete(jobId)
         if (!res.destroyed) res.end()

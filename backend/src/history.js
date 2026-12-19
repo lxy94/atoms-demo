@@ -71,6 +71,20 @@ export async function failGenerationRequest(pool, key, requestKey, claimToken) {
     WHERE owner_hash=$1 AND request_key=$2 AND claim_token=$3 AND status='running'`, [key, requestKey, claimToken])
 }
 
+export async function generationStatus(pool, key, requestKey) {
+  const result = await pool.query(`
+    SELECT r.status, r.lease_until > now() AS active, t.snapshot
+    FROM app_generation_requests r
+    LEFT JOIN app_turns t ON t.owner_hash=r.owner_hash
+      AND t.snapshot->>'requestKey'=r.request_key::text
+      AND r.status='completed'
+    WHERE r.owner_hash=$1 AND r.request_key=$2`, [key, requestKey])
+  const row = result.rows[0]
+  if (!row) return null
+  if (row.status === 'completed' && row.snapshot) return { state: 'completed', version: row.snapshot }
+  return { state: row.status === 'running' && row.active ? 'running' : 'failed' }
+}
+
 export async function saveTurn(pool, key, parent, prompt, result, sessionId, requestKey, workflow = null, fingerprint = null, claimToken = null) {
   const version = {
     requestKey, id: randomUUID(), conversation: parent?.conversation || sessionId || randomUUID(), model: 'deepseek',

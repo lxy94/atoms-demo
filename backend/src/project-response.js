@@ -2,6 +2,7 @@ import path from 'node:path'
 
 export const MAX_PROJECT_FILES = 30
 export const MAX_PROJECT_BYTES = 150 * 1024
+export const MAX_PROJECT_CRITERIA = 8
 const SOURCE_PATH = /^src\/(?:[A-Za-z0-9_$.-]+\/)*[A-Za-z0-9_$.-]+\.(?:vue|ts|js|css|json|svg)$/
 const ALLOWED_EXTENSIONS = new Set(['.vue', '.ts', '.js', '.css', '.json', '.svg'])
 const IMPORT = /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s*)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/g
@@ -80,7 +81,7 @@ export function validateProjectResponse(text) {
   const { files, totalBytes } = validateFiles(value?.files)
   if (typeof value.featureDoc !== 'string' || !value.featureDoc.trim() || value.featureDoc.length > 20000) fail('缺少有效功能说明')
   if (typeof value.reply !== 'string' || !value.reply.trim() || value.reply.length > 500) fail('缺少简短生成说明')
-  if (!Array.isArray(value.criteria) || value.criteria.length < 3 || value.criteria.length > 8 || value.criteria.some(item => typeof item !== 'string' || !item.trim() || item.length > 250)) fail('必须包含 3–8 条简短验收项')
+  if (!Array.isArray(value.criteria) || value.criteria.length < 3 || value.criteria.length > MAX_PROJECT_CRITERIA || value.criteria.some(item => typeof item !== 'string' || !item.trim() || item.length > 250)) fail(`必须包含 3–${MAX_PROJECT_CRITERIA} 条简短验收项`)
   const appName = typeof value.appName === 'string' ? value.appName.trim().slice(0, 50) : ''
   return {
     files,

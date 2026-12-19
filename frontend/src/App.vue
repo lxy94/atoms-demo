@@ -4,9 +4,9 @@ const ProjectExplorer = defineAsyncComponent(() => import('./ProjectExplorer.vue
 import { downloadProject } from './lib/archive.js'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowUp, Clock, CopyDocument, Document, Download, Files, MagicStick, Monitor, Refresh, Setting, VideoPlay } from '@element-plus/icons-vue'
-import { consumeSseStream } from './lib/api.js'
+import { consumeSseStream, waitForGeneratedVersion } from './lib/api.js'
 import { securePreviewDocument } from './lib/preview.js'
-import { createWorkspaceStore, VERSION_LIMIT } from './lib/workspace.js'
+import { chronological, conversationEntries, createWorkspaceStore, VERSION_LIMIT } from './lib/workspace.js'
 
 const store = createWorkspaceStore()
 const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? '/api-proxy' : '')
@@ -194,7 +194,13 @@ const pauseNotice = ref('')
 let quotaSequence = 0
 const error = ref('')
 const analysisPlan = ref(null)
-watch(prompt, () => { if (analysisPlan.value && !busy.value) analysisPlan.value = null })
+const submissions = ref([])
+const submissionId = ref(null)
+watch(prompt, () => {
+  if (busy.value) return
+  analysisPlan.value = null
+  submissionId.value = null
+})
 const sampleHtml = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>轻量任务板</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#172033;font:15px Inter,system-ui,sans-serif}.wrap{max-width:720px;margin:60px auto;padding:28px;background:white;border:1px solid #e7ebf2;border-radius:20px;box-shadow:0 20px 70px #25345b12}h1{margin:0 0 8px;font-size:28px}.muted{color:#7e889b}.row{display:flex;gap:10px;margin:24px 0}input{flex:1;min-width:0;padding:13px;border:1px solid #dce2ec;border-radius:10px;font-size:15px}button{border:0;border-radius:10px;padding:12px 17px;background:#635bff;color:white;font-weight:650;cursor:pointer}ul{list-style:none;padding:0;margin:0}li{display:flex;align-items:center;gap:12px;padding:14px 4px;border-bottom:1px solid #edf0f5}.check{width:20px;height:20px;accent-color:#635bff}.done{text-decoration:line-through;color:#929bad}.tag{margin-left:auto;color:#635bff;background:#f0efff;padding:5px 9px;border-radius:99px;font-size:12px}</style><main class="wrap"><h1>轻量任务板</h1><div class="muted">把脑海里的事，整理成今天可以完成的下一步。</div><div class="row" id="form"><input id="task" placeholder="添加一项任务…" autocomplete="off"><button type="button" id="add">添加任务</button></div><ul id="list"><li><input class="check" type="checkbox"><span>梳理本周最重要的三件事</span><span class="tag">今天</span></li><li><input class="check" type="checkbox"><span>为项目准备一个可点击的原型</span><span class="tag">进行中</span></li></ul><p class="muted" id="count">2 项待办 · 点击复选框完成</p></main><script>const f=document.querySelector('#add'),i=document.querySelector('#task'),l=document.querySelector('#list');function bind(){document.querySelectorAll('.check').forEach(c=>c.onchange=()=>{c.nextElementSibling.classList.toggle('done',c.checked);document.querySelector('#count').textContent='任务已更新 · 点击复选框切换状态'})}f.onclick=()=>{if(!i.value.trim())return;const li=document.createElement('li');li.innerHTML='<input class="check" type="checkbox"><span></span><span class="tag">新任务</span>';li.querySelector('span').textContent=i.value.trim();l.prepend(li);i.value='';bind()};bind()<\/script></html>`
 const criteria = ref([
   { text: '可以添加新的任务', checked: false },
@@ -222,11 +228,12 @@ const sessions = computed(() => {
   const groups = new Map()
   for (const turn of turns.value.filter(turn => !demoHistoryRequested || turn.demoOnly)) {
     if (!groups.has(turn.conversation)) groups.set(turn.conversation, [])
-    groups.get(turn.conversation).unshift(turn)
+    groups.get(turn.conversation).push(turn)
   }
-  return [...groups.values(), ...blanks.value.map(v => [v])].sort((a,b) => Date.parse(b.at(-1).createdAt) - Date.parse(a.at(-1).createdAt))
+  return [...Array.from(groups.values(), chronological), ...blanks.value.map(v => [v])].sort((a,b) => Date.parse(b.at(-1).createdAt) - Date.parse(a.at(-1).createdAt))
 })
 const messages = computed(() => current.value.blank ? [] : sessions.value.find(group => group[0].conversation === current.value.conversation) || [])
+const chatEntries = computed(() => conversationEntries(messages.value, submissions.value, current.value.conversation || current.value.id))
 const sessionVersions = computed(() => messages.value)
 const currentTurnId = computed(() => current.value.remoteId || current.value.id)
 const currentTurnIndex = computed(() => messages.value.findIndex(turn => turn.id === currentTurnId.value))
@@ -276,6 +283,7 @@ async function removeSession(group) {
     }
     const ids = new Set(turns.value.filter(turn => turn.conversation === conversation).map(turn => turn.id))
     turns.value = turns.value.filter(turn => turn.conversation !== conversation)
+    submissions.value = submissions.value.filter(item => item.conversation !== conversation)
     versions.value = versions.value.filter(version => version.conversation !== conversation && version.id !== conversation && !ids.has(version.id))
     for (const id of ids) { delete failures.value[id]; drafts.delete(id) }
     delete failures.value[conversation]; drafts.delete(conversation)
@@ -327,7 +335,7 @@ function isOlderTurn(version) {
   const index = group.findIndex(turn => turn.id === (version.remoteId || version.id))
   return index >= 0 && index < group.length - 1
 }
-watch([() => current.value.conversation, () => messages.value.length, historyOpen], async () => {
+watch([() => current.value.conversation, () => chatEntries.value.length, submissionId, historyOpen], async () => {
   await nextTick()
   if (chatLog.value) chatLog.value.scrollTop = chatLog.value.scrollHeight
 })
@@ -392,10 +400,12 @@ function blankSession(id = crypto.randomUUID(), title = '', createdAt = new Date
     model: 'deepseek', prompt: '', html: '', criteria: [] }
 }
 function load() {
+  submissions.value = store.loadSubmissions()
   const data = store.load()
   if (data.versions.length) {
-    versions.value = data.versions
-    turns.value = data.versions.filter(version => !version.sample && !version.blank && version.conversation && version.prompt)
+    versions.value = data.versions.map(version => !version.sample && !version.blank && version.prompt && !version.conversation
+      ? { ...version, conversation: version.id } : version)
+    turns.value = versions.value.filter(version => !version.sample && !version.blank && version.conversation && version.prompt)
     activeId.value = data.activeId || versions.value[0].id
     criteria.value = data.criteria.length ? data.criteria : criteria.value
   }
@@ -448,6 +458,9 @@ function persist() {
   try { store.save({ versions: cache, activeId: persistentActiveId, criteria: current.value?.demoOnly ? (persistentVersions.find(v => v.id === persistentActiveId)?.criteria || []) : criteria.value }) } catch { error.value = '浏览器存储空间不足，当前会话仍可继续使用。' }
 }
 watch([versions, activeId, criteria], persist, { deep: true })
+watch(submissions, entries => {
+  try { store.saveSubmissions(entries) } catch { error.value = '浏览器存储空间不足，部分对话可能无法在刷新后恢复。' }
+}, { deep: true })
 const drafts = new Map()
 const optimizing = ref(false)
 const sourceLabel = computed(() => {
@@ -464,6 +477,8 @@ function selectVersion(version) {
   const previous = current.value.id
   const next = version.id
   if (previous !== next && !busy.value) {
+    analysisPlan.value = null
+    submissionId.value = null
     drafts.set(previous, prompt.value)
     prompt.value = drafts.get(next) || ''
     error.value = ''
@@ -530,7 +545,21 @@ async function refreshQuota() {
 const failures = ref({})
 const failed = computed(() => failures.value[current.value.id])
 const failurePanel = ref(null)
+function recordSubmission(source, text, id = crypto.randomUUID()) {
+  submissionId.value = id
+  const existing = submissions.value.find(item => item.id === id)
+  if (existing) existing.reply = ''
+  else submissions.value.unshift({
+    id, submission: true, conversation: source.conversation || source.id, prompt: text, createdAt: new Date().toISOString(), reply: '',
+  })
+  return id
+}
+function recordSubmissionReply(id, reply) {
+  const item = submissions.value.find(entry => entry.id === id)
+  if (item) item.reply = reply
+}
 function showFailure(source, payload, message, retryable = true) {
+  recordSubmissionReply(payload.requestKey, message)
   failures.value[source.id] = { payload, message, retryable }
   nextTick(() => failurePanel.value?.scrollIntoView({ block: 'nearest' }))
 }
@@ -551,7 +580,9 @@ async function generate(retry = false) {
   if (retry === true && !reuse) return
   if (!reuse && !quota.value.unlimited && quota.value.remaining <= 0) return
   if (!analysisPlan.value && retry !== true) {
-    if (!origin) { showFailure(source, { requestKey: crypto.randomUUID(), prompt: text, currentHtml: sourceHtml }, '当前没有配置生成服务地址，暂时无法进行需求分析。', false); return }
+    delete failures.value[source.id]
+    const id = recordSubmission(source, text)
+    if (!origin) { showFailure(source, { requestKey: id, prompt: text, currentHtml: sourceHtml }, '当前没有配置生成服务地址，暂时无法进行需求分析。', false); return }
     busy.value = true
     stage.value = '需求分析师正在拆解功能点…'
     error.value = ''
@@ -565,18 +596,24 @@ async function generate(retry = false) {
       if (!response.ok) throw new Error((data.message || '需求分析失败，请重试。') + (data.requestId ? `（请求编号：${data.requestId}）` : ''))
       if (current.value.id !== source.id || combined.value !== text) return
       analysisPlan.value = data.plan
-    } catch (e) { if (analysisExpired) error.value = '需求分析超时，请重试。'; else if (e.name !== 'AbortError') error.value = e.message || '需求分析失败，请重试。' }
+      recordSubmissionReply(id, '需求分析已完成，请确认要实现的功能。')
+    } catch (e) {
+      if (analysisExpired) error.value = '需求分析超时，请重试。'
+      else if (e.name !== 'AbortError') error.value = e.message || '需求分析失败，请重试。'
+      recordSubmissionReply(id, error.value || '需求分析已取消。')
+    }
     finally { clearTimeout(analysisTimeout); analysisController = null; busy.value = false; stage.value = '' }
     return
   }
   const payload = reuse ? previous : {
-    requestKey: crypto.randomUUID(), prompt: text, model: model.value,
+    requestKey: submissionId.value || crypto.randomUUID(), prompt: text, model: model.value,
     sessionId: source.blank ? source.id : undefined,
     parentId: source.conversation && !source.blank ? source.remoteId || source.id : undefined,
     currentHtml: sourceHtml, previousCriteria: useSource ? previousCriteria : [],
     confirmedFeatures: analysisPlan.value?.features?.filter(item => item.selected).map(({ id, title, description }) => ({ id, title, description })) || [],
     ...(analysisPlan.value ? { designPlan: { template: analysisPlan.value.template, modules: analysisPlan.value.modules, decisions: analysisPlan.value.decisions, fileTree: analysisPlan.value.fileTree } } : {})
   }
+  recordSubmission(source, text, payload.requestKey)
   delete failures.value[source.id]
   if (!origin) {
     showFailure(source, payload, '当前是示例模式，尚未连接生成服务。', false)
@@ -601,44 +638,53 @@ async function generate(retry = false) {
     request.abort()
   }, 420000)
   try {
-    const response = await fetch(`${origin}/api/generate`, {
-      method: 'POST',
-      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: request.signal
-    })
-    if (timedOut) throw new Error()
-    if (!isCurrent()) return
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}))
-      retryable = ![400, 401, 403, 404].includes(response.status) && !['quota_exhausted','model_unconfigured'].includes(body.code)
-      const requestLabel = body.requestId ? `（请求编号：${body.requestId}）` : ''
-      if (response.status === 429) throw new Error((body.code === 'quota_exhausted' ? '体验额度已用完。' : '本小时生成次数已达上限，请稍后重试。') + requestLabel)
-      throw new Error((body.message || '生成服务暂时不可用，请稍后重试。') + requestLabel)
-    }
-    await consumeSseStream(response.body, (type, data) => {
-      if (!isCurrent() || html || failure) return
-      if (type === 'paused') { acknowledgePause(request); return }
-      if (type === 'status') {
-        saving.value = Boolean(data.saving)
-        stage.value = data.stage || '正在生成…'
-        if (data.requestId) {
-          request.id = data.requestId
-          diagnosticId = data.requestId
-          if (pausing.value) sendPause(request)
+    try {
+      const response = await fetch(`${origin}/api/generate`, {
+        method: 'POST',
+        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: request.signal
+      })
+      if (timedOut) throw new Error()
+      if (!isCurrent()) return
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}))
+        retryable = ![400, 401, 403, 404].includes(response.status) && !['quota_exhausted','model_unconfigured'].includes(body.code)
+        const requestLabel = body.requestId ? `（请求编号：${body.requestId}）` : ''
+        if (response.status === 429) throw new Error((body.code === 'quota_exhausted' ? '体验额度已用完。' : '本小时生成次数已达上限，请稍后重试。') + requestLabel)
+        if (body.code !== 'request_in_progress') throw new Error((body.message || '生成服务暂时不可用，请稍后重试。') + requestLabel)
+      } else await consumeSseStream(response.body, (type, data) => {
+        if (!isCurrent() || html || failure) return
+        if (type === 'paused') { acknowledgePause(request); return }
+        if (type === 'status') {
+          saving.value = Boolean(data.saving)
+          stage.value = data.stage || '正在生成…'
+          if (data.requestId) {
+            request.id = data.requestId
+            diagnosticId = data.requestId
+            if (pausing.value) sendPause(request)
+          }
         }
-      }
-      // Deltas are fragments of provider JSON, never a preview document.
-      if (type === 'criteria' && Array.isArray(data.items)) {
-        pendingCriteria = data.items.map(text => ({ text, checked: false }))
-      }
-      if (type === 'error') {
-        failure = data.message || '生成失败。'
-        diagnosticId = data.requestId || diagnosticId
-        if (data.retryable === false) retryable = false
-      }
-      if (type === 'done' && typeof data.html === 'string' && data.html.trim()) { html = data.html; savedVersion = data.version }
-    }, request.signal)
+        // Deltas are fragments of provider JSON, never a preview document.
+        if (type === 'criteria' && Array.isArray(data.items)) {
+          pendingCriteria = data.items.map(text => ({ text, checked: false }))
+        }
+        if (type === 'error') {
+          failure = data.message || '生成失败。'
+          diagnosticId = data.requestId || diagnosticId
+          if (data.retryable === false) retryable = false
+        }
+        if (type === 'done' && typeof data.html === 'string' && data.html.trim()) { html = data.html; savedVersion = data.version }
+      }, request.signal)
+    } catch (e) {
+      if (!(e instanceof TypeError) || !isCurrent()) throw e
+    }
+    if (!html && !failure && isCurrent()) {
+      saving.value = true
+      stage.value = '生成连接已断开，正在查询服务端结果…'
+      savedVersion = await waitForGeneratedVersion(origin, payload.requestKey, authHeaders(), request.signal)
+      html = savedVersion?.html
+    }
     if (timedOut) throw new Error('生成超时')
     if (!isCurrent() || current.value.id !== source.id) return
     if (!html) throw new Error((failure || '生成中断，已保留原页面，请重试。') + (diagnosticId ? `（请求编号：${diagnosticId}）` : ''))
@@ -652,6 +698,8 @@ async function generate(retry = false) {
     }
     if (!turns.value.some(turn => turn.id === version.id)) turns.value.unshift(version)
     drafts.delete(source.id)
+    submissions.value = submissions.value.filter(item => item.id !== payload.requestKey)
+    submissionId.value = null
     prompt.value = ''
     analysisPlan.value = null
     addVersion(version)
@@ -686,6 +734,7 @@ function finishRequest() {
 function acknowledgePause(request) {
   if (activeRequest !== request || saving.value) return
   pauseNotice.value = '已暂停，未保存本次修改。可编辑要求后重新生成。'
+  recordSubmissionReply(submissionId.value, pauseNotice.value)
   finishRequest()
   request.abort()
 }
@@ -792,22 +841,28 @@ onUnmounted(() => {
         <div class="panel-heading" v-if="optimizing || messages.length"><div v-if="optimizing" class="optimization-heading"><div>继续优化 · {{ sourceLabel }}</div><h1 :title="current.title">{{ current.title }}</h1></div><div v-else-if="messages.length" class="chat-heading">
           <button :title="fullName(messages[0] || current)" @click="editName(messages[0] || current)">{{ shortName(messages[0] || current) }} ✎</button><el-tag v-if="current.demoOnly" class="demo-history-tag" effect="plain" round>本地演示 · 不保存</el-tag>
         </div></div>
-        <div class="chat-content" :class="{ chatting: messages.length }">
+        <div class="chat-content" :class="{ chatting: chatEntries.length }">
           <div ref="chatLog" class="thread-scroll">
-          <div v-if="messages.length" class="chat-log" role="log" aria-label="历史对话">
-            <article v-for="(turn, index) in messages" :key="turn.id">
+          <div v-if="chatEntries.length" class="chat-log" role="log" aria-label="会话对话">
+            <article v-for="turn in chatEntries" :key="turn.id">
               <p class="user-message">{{ turn.prompt }}</p>
-              <div class="agent-line"><span>✦</span> Builder · 工程师</div><p class="ai-message"> {{ turn.reply }}</p>
+              <div class="agent-line"><span>✦</span> Builder · 工程师</div>
+              <template v-if="turn.submission">
+                <p class="ai-message">{{ turn.id === submissionId && (busy || failed) ? '已收到需求。' : turn.reply || '已提交，尚未保存应用版本。' }}</p>
+              </template>
+              <template v-else>
+              <p class="ai-message">{{ turn.reply }}</p>
               <details v-if="turn.workflow" class="saved-workflow"><summary>查看已确认功能与架构方案</summary><p>{{ (turn.workflow.confirmedFeatures || []).map(item => item.title).join(' · ') }}</p><p>{{ (turn.workflow.decisions || []).join(' · ') }}</p></details>
               <div class="app-card" :class="{ chosen: (current.remoteId || activeId) === turn.id }">
                 <button :disabled="busy" @click="selectVersion(turn)">
-                  <strong>{{ turn.title }}</strong><small v-if="index === messages.length - 1" class="latest-badge">最新版本</small><small v-if="turn.verification">自测通过 · {{ turn.verification.count }} 步</small> · V{{ index + 1 }}
+                  <strong>{{ turn.title }}</strong><small v-if="turn.id === latestTurn?.id" class="latest-badge">最新版本</small><small v-if="turn.verification">自测通过 · {{ turn.verification.count }} 步</small> · V{{ versionNumber(turn.id) }}
                   <small v-if="turn.parentId">基于 V{{ versionNumber(turn.parentId) }}</small>
                 </button>
                 <div><el-button text :disabled="busy" @click="selectVersion(turn)">查看预览</el-button>
                   <el-button text type="primary" :disabled="busy" @click="improve(turn)">继续优化</el-button>
                   <el-button text @click="downloadProject(turn)">下载 ZIP</el-button></div>
               </div>
+              </template>
             </article>
           </div>
           <section v-if="analysisPlan" class="analysis-plan" aria-label="需求分析与功能确认">
