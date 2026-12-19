@@ -45,7 +45,7 @@ export async function verifyApp({ html, steps }, signal) {
   if (!Array.isArray(steps) || !steps.length || steps.length > 12)
     throw new CheckError('缺少有效的交互验收步骤')
   const release = await acquire(signal)
-  let browser, timer
+  let browser, timer, expired = false
   const close = () => browser?.close().catch(() => {})
   try {
     signal?.throwIfAborted()
@@ -55,7 +55,7 @@ export async function verifyApp({ html, steps }, signal) {
     })
     signal?.throwIfAborted()
     signal?.addEventListener('abort', close, { once: true })
-    timer = setTimeout(close, 18000)
+    timer = setTimeout(() => { expired = true; close() }, 18000)
     timer.unref()
     const page = await browser.newPage({ acceptDownloads: false, serviceWorkers: 'block', offline: true })
     page.setDefaultTimeout(2000)
@@ -83,6 +83,10 @@ export async function verifyApp({ html, steps }, signal) {
     let acted = false, checked = false
     for (const [index, step] of steps.entries()) {
       signal?.throwIfAborted()
+      const fail = (reason, detail) => new CheckError(
+        `第 ${index + 1} 步（${step.action}${step.selector ? ` ${step.selector}` : ''}）：${detail}`,
+        { cause: { step: index + 1, action: step.action, reason } },
+      )
       try {
         if (step.action === 'key') {
           if (!/^(Arrow(Up|Down|Left|Right)|Enter|Escape|Space|Backspace|[0-9a-z.+*/=-])$/.test(step.value)) throw Error()
@@ -96,9 +100,14 @@ export async function verifyApp({ html, steps }, signal) {
         const el = frame.locator('css=' + step.selector)
         if (step.action === 'count') {
           if (!Number.isInteger(step.value) || step.value < 1) throw Error()
-          await page.waitForTimeout(250)
-          if (await el.count() !== step.value) throw Error()
-          for (const item of await el.all()) if (!await item.isVisible()) throw Error()
+          const countDeadline = Date.now() + 1500
+          let visible = 0
+          do {
+            visible = await el.and(frame.locator(':visible')).count()
+            if (visible === step.value) break
+            if (Date.now() >= countDeadline) throw fail('count_mismatch', `期望 ${step.value} 个可见元素，实际 ${visible} 个`)
+            await page.waitForTimeout(80)
+          } while (true)
           await checkPage()
           checked = true
           continue
@@ -109,19 +118,24 @@ export async function verifyApp({ html, steps }, signal) {
           else await el.fill(step.value)
           acted = true
           checked = false
-        } else if (step.action === 'expect' && typeof step.value === 'string' && step.value.trim()) {
+        } else if (step.action === 'expect' && typeof step.value === 'string') {
           const deadline = Date.now() + 1500
           while (true) {
             const value = await el.evaluate(node => /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName) ? node.value : node.innerText)
             if (value?.trim() === step.value.trim()) break
-            if (Date.now() > deadline) throw Error()
+            if (Date.now() > deadline) throw fail('value_mismatch', `期望内容 ${JSON.stringify(step.value.slice(0, 100))}，实际内容 ${JSON.stringify((value || '').slice(0, 100))}`)
             await page.waitForTimeout(80)
           }
           checked = true
         } else throw Error()
       } catch (error) {
         if (error instanceof CheckError) throw error
-        throw new CheckError(problem ? '页面脚本异常：' + problem : '第 ' + (index + 1) + ' 步未达到预期')
+        signal?.throwIfAborted()
+        if (expired || !browser.isConnected() || page.isClosed()) throw error
+        await checkPage()
+        if (error?.name === 'TimeoutError') throw fail('target_timeout', '未找到可操作的目标元素，请核对选择器及页面状态')
+        if (/strict mode violation/i.test(error?.message || '')) throw fail('ambiguous_selector', '选择器匹配了多个元素，请使用唯一的选择器')
+        throw fail('invalid_action', '无法执行操作，请核对步骤参数及选择器')
       }
     }
     await page.waitForTimeout(250)

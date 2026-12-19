@@ -9,8 +9,8 @@ const IMPORT = /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s*)?["']([^"']+)["']|\b
 const STEP_ACTIONS = new Set(['count', 'click', 'fill', 'key', 'expect'])
 const KEYS = /^(Arrow(Up|Down|Left|Right)|Enter|Escape|Space|Backspace|[0-9a-z.+*/=-])$/
 
-function fail(message) {
-  throw Object.assign(new Error(`项目响应${message}`), { code: 'INVALID_PROJECT_RESPONSE' })
+function fail(message, validationReason) {
+  throw Object.assign(new Error(`项目响应${message}`), { code: 'INVALID_PROJECT_RESPONSE', validationReason })
 }
 
 function codeContent(name, source) {
@@ -23,7 +23,7 @@ function resolveLocalImport(from, specifier, files) {
   const target = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier))
   if (!target.startsWith('src/') || target.split('/').some(part => part === '..')) fail('包含越界导入')
   const candidates = [target, ...[...ALLOWED_EXTENSIONS].map(extension => target + extension), ...[...ALLOWED_EXTENSIONS].map(extension => target + '/index' + extension)]
-  if (!candidates.some(candidate => files[candidate] !== undefined)) fail(`引用的文件未找到：${specifier}`)
+  if (!candidates.some(candidate => files[candidate] !== undefined)) fail(`引用的文件未找到：${specifier}`, 'unresolved_import')
 }
 
 function validateFiles(input) {
@@ -33,7 +33,7 @@ function validateFiles(input) {
   const files = Object.create(null)
   let totalBytes = 0
   for (const [name, source] of entries) {
-    if (!SOURCE_PATH.test(name) || name.split('/').some(part => part === '.' || part === '..') || name === 'src/main.ts') fail(`包含不允许的文件路径：${name}`)
+    if (!SOURCE_PATH.test(name) || name.split('/').some(part => part === '.' || part === '..') || name === 'src/main.ts') fail(`包含不允许的文件路径：${name}`, 'invalid_file_path')
     if (typeof source !== 'string' || !source.trim()) fail(`文件为空或格式无效：${name}`)
     totalBytes += Buffer.byteLength(source, 'utf8')
     files[name] = source
@@ -77,7 +77,7 @@ function validateSteps(steps) {
 export function validateProjectResponse(text) {
   if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > 220 * 1024) fail('JSON 超过 220 KB')
   let value
-  try { value = JSON.parse(text) } catch { fail('JSON 格式无效或不完整') }
+  try { value = JSON.parse(text) } catch { fail('JSON 格式无效或不完整', 'invalid_json') }
   const { files, totalBytes } = validateFiles(value?.files)
   if (typeof value.featureDoc !== 'string' || !value.featureDoc.trim() || value.featureDoc.length > 20000) fail('缺少有效功能说明')
   if (typeof value.reply !== 'string' || !value.reply.trim() || value.reply.length > 500) fail('缺少简短生成说明')

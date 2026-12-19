@@ -376,7 +376,7 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
             catch (error) {
               if (error?.code !== 'INVALID_PROJECT_RESPONSE') throw error
               verificationError = error.message.slice(0, 400)
-              logEvent('generation.model_response_invalid', { requestId, attempt: attempt + 1, errorCode: safeErrorCode(error) })
+              logEvent('generation.model_response_invalid', { requestId, attempt: attempt + 1, errorCode: safeErrorCode(error), reason: error.validationReason })
               if (attempt === maxRepairs) {
                 send('error', { code: 'invalid_model_response', message: 'DeepSeek 返回的项目格式不完整，未保存新版本。' })
                 return
@@ -408,7 +408,7 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
             } catch (error) {
               if (error?.code !== 'INVALID_PROJECT_RESPONSE') throw error
               verificationError = error.message.slice(0, 400)
-              logEvent('generation.model_response_invalid', { requestId, attempt: attempt + 1, errorCode: safeErrorCode(error) })
+              logEvent('generation.model_response_invalid', { requestId, attempt: attempt + 1, errorCode: safeErrorCode(error), reason: error.validationReason })
               if (attempt === maxRepairs) {
                 send('error', { code: 'invalid_model_response', message: 'DeepSeek 修复后仍未返回完整项目，未保存新版本。' })
                 return
@@ -467,7 +467,10 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
                 return
               }
               candidateError = e.message
-              logEvent('generation.verification_failed', { requestId, attempt: attempt + 1, durationMs: Date.now() - verificationStartedAt, error: e.name || 'CheckError', detail: candidateError })
+              logEvent('generation.verification_failed', {
+                requestId, attempt: attempt + 1, durationMs: Date.now() - verificationStartedAt,
+                step: e.cause?.step, action: e.cause?.action, reason: e.cause?.reason || 'application_check',
+              })
             }
           }
           verificationError = candidateError

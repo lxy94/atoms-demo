@@ -97,6 +97,7 @@ test('runs generated Vue source through the real build and browser acceptance pi
       files: { 'src/App.vue': '<script setup lang="ts">\nimport { ref } from "vue"\nconst count = ref(0)\n</script><template><main><button id="add" @click="count++">增加</button><p id="count">{{ count }}</p></main></template>' },
       criteria: ['显示初始计数', '点击后加一', '控件可见'],
       steps: [
+        { action: 'count', selector: 'button', value: 1 },
         { action: 'expect', selector: '#count', value: '0' },
         { action: 'click', selector: '#add' },
         { action: 'expect', selector: '#count', value: '1' },
