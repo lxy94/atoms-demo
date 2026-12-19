@@ -114,7 +114,11 @@ test('saves a streamed model project with a generated feature document after bro
   })
   const server = createServer({
     env: { DEEPSEEK_API_KEY: 'test-only', RATE_LIMIT_SALT: 'salt' }, pool,
-    fetchImpl: async () => {
+    fetchImpl: async (_url, { body }) => {
+      const request = JSON.parse(body)
+      assert.equal(request.model, 'deepseek-flash')
+      assert.equal(request.max_tokens, 16_384)
+      assert.deepEqual(request.thinking, { type: 'disabled' })
       const packets = [modelOutput.slice(0, 50), modelOutput.slice(50)]
         .map(content => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`)
       return new Response(packets.join('') + 'data: [DONE]\n\n')

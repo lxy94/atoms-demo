@@ -5,7 +5,7 @@ import http from 'node:http'
 import { isIP } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { Pool } from 'pg'
-import { analyzeRequirements, generateWithDeepSeek } from './provider.js'
+import { analyzeRequirements, DEFAULT_MODEL, generateWithDeepSeek } from './provider.js'
 import { buildProject } from './project-builder.js'
 import { MAX_PROJECT_CRITERIA } from './project-response.js'
 import { hashIp, reserveAttempt } from './quota.js'
@@ -111,9 +111,9 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
           logEvent('analysis.client_disconnected', { requestId, durationMs: Date.now() - startedAt, quotaAllowed: true, quotaCharged: !reservation.unlimited })
         }
       })
-      logEvent('analysis.model_started', { requestId, model: env.DEEPSEEK_MODEL || 'deepseek-chat', quotaAllowed: true, quotaCharged: !reservation.unlimited })
+      logEvent('analysis.model_started', { requestId, model: env.DEEPSEEK_MODEL || DEFAULT_MODEL, quotaAllowed: true, quotaCharged: !reservation.unlimited })
       try {
-        const plan = await analyze({ prompt: body.prompt.trim(), apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || 'deepseek-chat', fetchImpl, signal: controller.signal })
+        const plan = await analyze({ prompt: body.prompt.trim(), apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || DEFAULT_MODEL, fetchImpl, signal: controller.signal })
         if (controller.signal.aborted) return
         logEvent('analysis.completed', { requestId, durationMs: Date.now() - startedAt, featureCount: plan.features?.length || 0 })
         return json(res, 200, { plan, remaining: reservation.remaining, requestId })
@@ -357,10 +357,10 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
       }, GENERATION_TIMEOUT_MS)
       deadline.unref()
       send('status', { requestId, stage: '模板已锁定，架构方案已确认；正在生成 Vue + TypeScript 工程…' })
-      logEvent('generation.started', { requestId, model: env.DEEPSEEK_MODEL || 'deepseek-chat', hasParent: Boolean(parent), featureCount: Array.isArray(body.confirmedFeatures) ? body.confirmedFeatures.length : 0, quotaAllowed: true, quotaCharged: job.quotaCharged })
+      logEvent('generation.started', { requestId, model: env.DEEPSEEK_MODEL || DEFAULT_MODEL, hasParent: Boolean(parent), featureCount: Array.isArray(body.confirmedFeatures) ? body.confirmedFeatures.length : 0, quotaAllowed: true, quotaCharged: job.quotaCharged })
       let failureStage = 'model_generation'
       try {
-        const generationOptions = { prompt: body.prompt.trim(), thread, currentFiles: modelSourceFiles(parent?.files), currentHtml: parent?.files ? '' : (parent?.html || body.currentHtml || ''), previousCriteria: body.previousCriteria || [], confirmedFeatures: Array.isArray(body.confirmedFeatures) ? body.confirmedFeatures : [], designPlan: body.designPlan || null, apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || 'deepseek-chat', fetchImpl, signal: controller.signal, onEvent: () => {} }
+        const generationOptions = { prompt: body.prompt.trim(), thread, currentFiles: modelSourceFiles(parent?.files), currentHtml: parent?.files ? '' : (parent?.html || body.currentHtml || ''), previousCriteria: body.previousCriteria || [], confirmedFeatures: Array.isArray(body.confirmedFeatures) ? body.confirmedFeatures : [], designPlan: body.designPlan || null, apiKey: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || DEFAULT_MODEL, fetchImpl, signal: controller.signal, onEvent: () => {} }
         const configuredRepairs = Number(env.MAX_VERIFY_REPAIRS ?? 2)
         const maxRepairs = Number.isInteger(configuredRepairs) && configuredRepairs >= 0 ? Math.min(2, configuredRepairs) : 2
         let result, verificationError
