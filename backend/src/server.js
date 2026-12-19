@@ -392,7 +392,9 @@ export function createServer({ env = process.env, pool = new Pool({ connectionSt
             }
             if (!repairReservation.ok) {
               logEvent('generation.repair_skipped', { requestId, attempt: attempt + 1, reason: repairReservation.reason })
-              send('error', { code: repairReservation.reason === 'global' ? 'quota_exhausted' : 'ip_rate_limited', message: `自测发现问题，额度不足，自动修复未执行（${verificationError}）。未保存此版本。` })
+              const globalExhausted = repairReservation.reason === 'global'
+              const limitMessage = globalExhausted ? '总调用额度已用完' : '当前网络已达每小时调用上限'
+              send('error', { code: globalExhausted ? 'quota_exhausted' : 'ip_rate_limited', message: `自测发现问题，${limitMessage}，自动修复未执行（${verificationError}）。未保存此版本。` })
               return
             }
             if (controller.signal.aborted) return

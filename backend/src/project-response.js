@@ -8,6 +8,7 @@ const ALLOWED_EXTENSIONS = new Set(['.vue', '.ts', '.js', '.css', '.json', '.svg
 const IMPORT = /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s*)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/g
 const STEP_ACTIONS = new Set(['count', 'click', 'fill', 'key', 'expect'])
 const KEYS = /^(Arrow(Up|Down|Left|Right)|Enter|Escape|Space|Backspace|[0-9a-z.+*/=-])$/
+const FEATURE_DOC_PATH = 'docs/FEATURES.md'
 
 function fail(message, validationReason) {
   throw Object.assign(new Error(`项目响应${message}`), { code: 'INVALID_PROJECT_RESPONSE', validationReason })
@@ -28,7 +29,7 @@ function resolveLocalImport(from, specifier, files) {
 
 function validateFiles(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('缺少 files 对象')
-  const entries = Object.entries(input)
+  const entries = Object.entries(input).filter(([name]) => name !== FEATURE_DOC_PATH)
   if (!entries.length || entries.length > MAX_PROJECT_FILES) fail(`文件数必须为 1–${MAX_PROJECT_FILES}`)
   const files = Object.create(null)
   let totalBytes = 0
@@ -79,13 +80,14 @@ export function validateProjectResponse(text) {
   let value
   try { value = JSON.parse(text) } catch { fail('JSON 格式无效或不完整', 'invalid_json') }
   const { files, totalBytes } = validateFiles(value?.files)
-  if (typeof value.featureDoc !== 'string' || !value.featureDoc.trim() || value.featureDoc.length > 20000) fail('缺少有效功能说明')
+  const featureDoc = value.featureDoc ?? value.files[FEATURE_DOC_PATH]
+  if (typeof featureDoc !== 'string' || !featureDoc.trim() || featureDoc.length > 20000) fail('缺少有效功能说明')
   if (typeof value.reply !== 'string' || !value.reply.trim() || value.reply.length > 500) fail('缺少简短生成说明')
   if (!Array.isArray(value.criteria) || value.criteria.length < 3 || value.criteria.length > MAX_PROJECT_CRITERIA || value.criteria.some(item => typeof item !== 'string' || !item.trim() || item.length > 250)) fail(`必须包含 3–${MAX_PROJECT_CRITERIA} 条简短验收项`)
   const appName = typeof value.appName === 'string' ? value.appName.trim().slice(0, 50) : ''
   return {
     files,
-    featureDoc: value.featureDoc,
+    featureDoc,
     appName,
     reply: value.reply.trim(),
     criteria: value.criteria.map(item => item.trim()),

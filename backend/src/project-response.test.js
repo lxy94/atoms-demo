@@ -24,6 +24,16 @@ test('validates structured Vue source and returns a normalized project', () => {
   assert.deepEqual({ ...normalized, files: { ...normalized.files } }, valid)
 })
 
+test('normalizes a planned feature document as metadata without allowing other files outside src', () => {
+  const files = { ...valid.files, 'docs/FEATURES.md': valid.featureDoc }
+  const result = validateProjectResponse(JSON.stringify({ ...valid, files, featureDoc: undefined }))
+  assert.equal(result.featureDoc, valid.featureDoc)
+  assert.deepEqual({ ...result.files }, valid.files)
+  assert.throws(() => validateProjectResponse(JSON.stringify({
+    ...valid, files: { ...files, 'docs/other.md': 'unexpected' },
+  })), /不允许的文件路径/)
+})
+
 test('rejects incomplete, malformed, and non-interactive model responses', () => {
   for (const text of ['{', JSON.stringify({ ...valid, files: {} }), JSON.stringify({ ...valid, steps: [] }), JSON.stringify({ ...valid, criteria: ['only one'] })]) {
     assert.throws(() => validateProjectResponse(text))
